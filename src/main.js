@@ -940,7 +940,7 @@ function renderOnboarding(userState) {
           </button>
         </div>
         <div class="desktop-footer" style="text-align: center;">
-          <p>Fast, ad-free and secure by default.</p>
+          <p>Develop By: Mokars Tech</p>
         </div>
       </div>
     `;
@@ -7162,6 +7162,16 @@ function renderProfileHub(state) {
             </div>
             <div style="font-size:0.75rem; color:var(--text-muted);">➜</div>
           </div>
+        </div>
+
+        <div class="profile-hub-card" style="text-align: center; padding: 20px;">
+          <h4 style="margin-bottom: 10px; color: var(--primary);">☕ Support Omni</h4>
+          <p style="font-size: 0.85rem; color: var(--text-muted); line-height: 1.5; margin-bottom: 10px;">
+            if you want to support the development of Omni buy us a coffee using the MTN Mobile Money number: <strong>0546920418</strong> .
+          </p>
+          <p style="font-size: 0.85rem; color: var(--text-muted); line-height: 1.5;">
+            the name on the account is <strong>Mubarik Tahiru</strong><br>the same number is our whatsapp number
+          </p>
         </div>
       </div>
     </div>
