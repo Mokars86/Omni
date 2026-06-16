@@ -7,8 +7,13 @@
 import './style.css';
 import { AppState } from './state.js';
 import { SVG } from './assets.js';
+import { App as CapacitorApp } from '@capacitor/app';
 
 let html5QrcodeScanner = null;
+let longPressedChatId = null;
+let blockReportTargetId = null;
+let chatHeaderMenuOpen = false;
+let chatThemeModalOpen = false;
 
 // Onboarding step tracking ('login' | 'otp' | 'profile')
 let onboardingStep = 'login';
@@ -35,7 +40,11 @@ let editSpaceId = null;
 let editSpaceName = '';
 let editSpaceTagline = '';
 let newSpacePostTitle = '';
+let newSpacePostContent = '';
+let newSpacePostImageBlob = null;
 let newSpacePostSpaceId = null;
+let activeSpacePostDetailId = null;
+let spacePostCommentText = '';
 let newChatColor = '#1E40AF';
 let groupChatName = '';
 let groupChatIcon = '💬';
@@ -74,6 +83,45 @@ window.addEventListener('DOMContentLoaded', () => {
   
   // First Render
   renderApp(appContainer, AppState.state);
+
+  // Hardware Back Button Handler
+  CapacitorApp.addListener('backButton', ({ canGoBack }) => {
+    const s = AppState.state;
+    if (s.settings && s.settings.showProfileHub) {
+      AppState.updateSettings({ showProfileHub: false });
+      return;
+    }
+    if (s.myBag && s.myBag.showMyBag) {
+      AppState.toggleMyBag();
+      return;
+    }
+    if (fabModalMode !== 'none') {
+      fabModalMode = 'none';
+      AppState.notify();
+      return;
+    }
+    if (onboardingStep === 'otp' || onboardingStep === 'profile') {
+      onboardingStep = 'login';
+      AppState.notify();
+      return;
+    }
+    if (activeSpaceDetailId) {
+      activeSpaceDetailId = null;
+      AppState.notify();
+      return;
+    }
+    if (s.activeChatId) {
+      AppState.setActiveChat(null);
+      return;
+    }
+    
+    // Default exit behavior
+    if (canGoBack) {
+      window.history.back();
+    } else {
+      CapacitorApp.exitApp();
+    }
+  });
 });
 
 /* -------------------------------------------------------------
@@ -93,7 +141,7 @@ function renderApp(container, state) {
       <div class="splash-screen-container" id="splash-container">
         <div class="splash-content">
           <div class="splash-logo-wrapper">
-            <img src="/omni-icon.png" width="110" height="110" alt="Omni" style="display:block; object-fit:contain;" />
+            <img src="/Omnilogo.png.png" width="110" height="110" alt="Omni" style="display:block; object-fit:contain;" />
           </div>
           <div class="splash-wordmark">
             <img src="/omni-wordmark.png" height="38" alt="Omni" style="display:block; object-fit:contain;" />
@@ -215,6 +263,37 @@ function renderApp(container, state) {
     <!-- Global FAB Modals -->
     ${renderQrScannerSheet(state)}
     ${renderFabModal(state)}
+    
+    <!-- Long Press Action Sheet -->
+    ${renderLongPressSheet(state)}
+    
+    <!-- Block & Report Modal -->
+    ${renderBlockReportModal(state)}
+    
+    <!-- Export Preview Modal -->
+    ${renderExportPreviewModal(state)}
+
+    <!-- Active Audio Call Overlay -->
+    ${renderAudioCallOverlay(state)}
+    
+    <!-- Theme Selection Modal -->
+    ${chatThemeModalOpen ? `
+      <div class="fab-modal-overlay active" style="z-index: 10000; align-items: center; justify-content: center;">
+        <div class="fab-modal-content" style="width: 90%; max-width: 400px; border-radius: 20px; background: white; padding: 24px;">
+          <div class="fab-modal-header" style="margin-bottom: 20px;">
+            <h3>Choose Theme</h3>
+            <button class="icon-btn" id="close-theme-picker-btn">
+              <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0F172A" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+            </button>
+          </div>
+          <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px;">
+            <div class="theme-picker-card" data-theme-id="default" style="padding: 16px; background: #F1F5F9; border-radius: 12px; cursor: pointer; text-align: center;">Default</div>
+            <div class="theme-picker-card" data-theme-id="ocean" style="padding: 16px; background: #E0F2FE; border-radius: 12px; cursor: pointer; text-align: center;">Ocean</div>
+            <div class="theme-picker-card" data-theme-id="sunset" style="padding: 16px; background: #FFEDD5; border-radius: 12px; cursor: pointer; text-align: center;">Sunset</div>
+          </div>
+        </div>
+      </div>
+    ` : ''}
   `;
   
   // Bind standard app event handlers
@@ -239,6 +318,538 @@ function highlightMatch(text, query) {
   return text.replace(new RegExp(`(${escaped})`, 'gi'), '<mark class="search-highlight">$1</mark>');
 }
 
+/* -------------------------------------------------------------
+ * Audio Call Overlay Renderer
+ * ------------------------------------------------------------- */
+function renderAudioCallOverlay(state) {
+  if (!state.activeCall) return '';
+  const chat = state.chats.find(c => c.id === state.activeCall.chatId);
+  if (!chat) return '';
+  
+  const isRinging = state.activeCall.status === 'ringing';
+  
+  return `
+    <div class="audio-call-overlay" style="position:fixed; top:0; left:0; width:100%; height:100%; z-index:9999; display:flex; flex-direction:column; align-items:center; justify-content:space-between; padding: 60px 20px 40px; background: rgba(15, 23, 42, 0.95); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); color: white;">
+      
+      <div style="display:flex; flex-direction:column; align-items:center; gap: 24px; margin-top: 40px;">
+        <div class="call-avatar-wrapper" style="position:relative;">
+          <div class="${isRinging ? 'pulse-ring' : ''}" style="position:absolute; top:-20px; left:-20px; right:-20px; bottom:-20px; border-radius:50%; background:rgba(255,255,255,0.1); z-index:-1;"></div>
+          <img src="${chat.avatar}" style="width: 140px; height: 140px; border-radius: 50%; object-fit: cover; box-shadow: 0 8px 32px rgba(0,0,0,0.4); border: 4px solid rgba(255,255,255,0.1);">
+        </div>
+        <div style="text-align:center;">
+          <h2 style="font-size: 1.8rem; font-weight: 600; margin: 0 0 8px;">${chat.name}</h2>
+          <p id="call-status-text" style="font-size: 1.1rem; color: rgba(255,255,255,0.7); margin: 0;">${isRinging ? 'Calling...' : '00:00'}</p>
+        </div>
+      </div>
+      
+      <div class="call-controls" style="display:flex; align-items:center; justify-content:center; gap: 32px; margin-bottom: 20px;">
+        ${!isRinging ? `
+          <button class="call-control-btn icon-btn" id="call-mute-btn" style="width: 56px; height: 56px; border-radius: 50%; background: rgba(255,255,255,0.15); color: white; display:flex; align-items:center; justify-content:center; border:none; cursor:pointer;">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="22"></line></svg>
+          </button>
+        ` : ''}
+        
+        <button class="call-control-btn icon-btn" id="call-end-btn" style="width: 72px; height: 72px; border-radius: 50%; background: #EF4444; color: white; display:flex; align-items:center; justify-content:center; box-shadow: 0 8px 24px rgba(239, 68, 68, 0.4); border:none; cursor:pointer; transition: transform 0.2s;">
+          <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"></path><line x1="23" y1="1" x2="1" y2="23"></line></svg>
+        </button>
+
+        ${!isRinging ? `
+          <button class="call-control-btn icon-btn" id="call-speaker-btn" style="width: 56px; height: 56px; border-radius: 50%; background: rgba(255,255,255,0.15); color: white; display:flex; align-items:center; justify-content:center; border:none; cursor:pointer;">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>
+          </button>
+        ` : ''}
+      </div>
+    </div>
+  `;
+}
+
+/* -------------------------------------------------------------
+ * Long Press Action Sheet
+ * ------------------------------------------------------------- */
+function renderLongPressSheet(state) {
+  if (!longPressedChatId) return '';
+  const chat = state.chats.find(c => c.id === longPressedChatId);
+  if (!chat) return '';
+  const isPinned = chat.isChatPinned;
+  return `
+    <div class="fab-modal-overlay active" id="long-press-overlay" style="z-index: 9999;">
+      <div class="fab-modal-content" style="bottom: 0; position: absolute; width: 100%; border-radius: 20px 20px 0 0; background: white;">
+        <div class="fab-modal-header">
+          <h3>Chat Options</h3>
+          <button class="icon-btn" id="close-long-press-btn">
+            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0F172A" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+        </div>
+        <div class="fab-modal-body" style="padding: 16px 24px 32px; display: flex; flex-direction: column; gap: 16px;">
+          <div style="display:flex; align-items:center; gap: 12px; margin-bottom: 12px;">
+             <img src="${chat.avatar}" style="width:40px; height:40px; border-radius:50%; object-fit:cover;">
+             <div style="font-weight: 600;">${chat.name}</div>
+          </div>
+          <button class="btn-primary" id="pin-chat-btn" style="background: var(--bg-app); color: var(--text-main); justify-content: flex-start;">
+            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="${isPinned ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" style="margin-right: 8px;"><path d="M16 11V6.5a4 4 0 0 0-8 0V11l-2 3v2h5.5v5l1.5 2 1.5-2v-5H20v-2l-2-3z"></path></svg>
+            ${isPinned ? 'Unpin Chat' : 'Pin Chat'}
+          </button>
+          <button class="btn-primary" id="delete-chat-btn" style="background: #FEF2F2; color: #DC2626; justify-content: flex-start;">
+            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 8px;"><path d="M3 6h18"></path><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path></svg>
+            Delete Chat
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+/* -------------------------------------------------------------
+ * Block & Report Modal
+ * ------------------------------------------------------------- */
+function renderBlockReportModal(state) {
+  if (!blockReportTargetId) return '';
+  const chat = state.chats.find(c => c.id === blockReportTargetId);
+  if (!chat) return '';
+  
+  return `
+    <div class="fab-modal-overlay active" id="block-report-overlay" style="z-index: 10000;">
+      <div class="fab-modal-content" style="bottom: 0; position: absolute; width: 100%; border-radius: 20px 20px 0 0; background: white;">
+        <div class="fab-modal-header" style="border-bottom: 1px solid var(--border-color); padding-bottom: 12px; margin-bottom: 16px;">
+          <h3 style="color: #DC2626; display: flex; align-items: center; gap: 8px;">
+            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+            Block & Report
+          </h3>
+          <button class="icon-btn" id="close-block-modal-btn">
+            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0F172A" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+        </div>
+        <div class="fab-modal-body" style="padding: 0 24px 32px; display: flex; flex-direction: column; gap: 16px;">
+          <div style="font-size: 0.95rem; color: var(--text-dark);">
+            You are about to block <strong>${chat.name}</strong>. They will no longer be able to message you.
+          </div>
+          <div style="margin-top: 8px;">
+            <label style="font-size: 0.85rem; font-weight: 600; color: var(--text-muted); display: block; margin-bottom: 8px;">Reason for reporting (Optional)</label>
+            <select id="report-reason-select" style="width: 100%; padding: 12px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--bg-main); font-family: inherit; font-size: 0.95rem;">
+              <option value="none">Just Block (No Report)</option>
+              <option value="spam">Spam or Unwanted Content</option>
+              <option value="harassment">Harassment or Bullying</option>
+              <option value="scam">Scam or Fraud</option>
+              <option value="inappropriate">Inappropriate Content</option>
+            </select>
+          </div>
+          <button class="btn-primary" id="confirm-block-btn" style="background: #DC2626; color: white; margin-top: 16px; padding: 14px;">
+            Confirm Block
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+/* -------------------------------------------------------------
+ * Export Preview Modal & HTML Generator
+ * ------------------------------------------------------------- */
+function generateModernChatExport(chat, state) {
+  const me = state.user.privateProfile.name || 'Me';
+  const myAvatar = state.user.privateProfile.avatar;
+  const dateStr = new Date().toLocaleDateString();
+
+  let messagesHtml = chat.messages.map(m => {
+    const isMe = m.sender === 'outgoing';
+    const align = isMe ? 'flex-end' : 'flex-start';
+    const bg = isMe ? '#10B981' : '#F1F5F9';
+    const color = isMe ? '#FFFFFF' : '#0F172A';
+    const borderRadius = isMe ? '18px 18px 4px 18px' : '18px 18px 18px 4px';
+    const text = m.text || `[${m.type ? m.type.toUpperCase() : 'MEDIA'}]`;
+
+    return `
+      <div style="display: flex; flex-direction: column; align-items: ${align}; margin-bottom: 12px; width: 100%;">
+        <div style="max-width: 75%; background: ${bg}; color: ${color}; padding: 12px 16px; border-radius: ${borderRadius}; font-size: 15px; line-height: 1.4; box-shadow: 0 1px 2px rgba(0,0,0,0.05);">
+          ${text}
+        </div>
+        <div style="font-size: 11px; color: #94A3B8; margin-top: 4px; padding: 0 4px;">
+          ${m.time}
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  return `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Chat Export: ${chat.name}</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background-color: #F8FAFC; margin: 0; padding: 0; display: flex; justify-content: center; }
+    .export-container { width: 100%; max-width: 600px; background: white; min-height: 100vh; box-shadow: 0 0 20px rgba(0,0,0,0.05); }
+    .header { background: rgba(255, 255, 255, 0.9); backdrop-filter: blur(10px); position: sticky; top: 0; padding: 20px; border-bottom: 1px solid #E2E8F0; display: flex; align-items: center; gap: 16px; z-index: 10; }
+    .header img { width: 50px; height: 50px; border-radius: 50%; object-fit: cover; }
+    .header-info { flex: 1; }
+    .header-info h2 { margin: 0 0 4px; font-size: 1.2rem; color: #0F172A; }
+    .header-info p { margin: 0; font-size: 0.85rem; color: #64748B; }
+    .chat-body { padding: 20px; display: flex; flex-direction: column; }
+    .footer { padding: 20px; text-align: center; color: #94A3B8; font-size: 0.8rem; border-top: 1px solid #F1F5F9; }
+  </style>
+</head>
+<body>
+  <div class="export-container">
+    <div class="header">
+      <img src="${chat.avatar}" alt="Avatar">
+      <div class="header-info">
+        <h2>${chat.name}</h2>
+        <p>Chat Export • Generated on ${dateStr}</p>
+      </div>
+    </div>
+    <div class="chat-body">
+      ${messagesHtml}
+    </div>
+    <div class="footer">
+      Exported securely from Omni
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+function renderExportPreviewModal(state) {
+  if (!state.activeExportPreviewId) return '';
+  const chat = state.chats.find(c => c.id === state.activeExportPreviewId);
+  if (!chat) return '';
+
+  return `
+    <div class="fab-modal-overlay active" id="export-preview-overlay" style="z-index: 10000; display: flex; flex-direction: column;">
+      <div style="background: white; width: 100%; height: 100%; display: flex; flex-direction: column; position: relative;">
+        <!-- Modal Header -->
+        <div style="padding: 16px 20px; border-bottom: 1px solid var(--border-light); display: flex; justify-content: space-between; align-items: center; background: var(--bg-card); z-index: 10;">
+          <h2 style="margin: 0; font-size: 1.1rem; font-weight: 600; color: var(--text-main);">Export Preview</h2>
+          <button class="icon-btn" id="close-export-preview-btn">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+        </div>
+
+        <!-- Preview Area -->
+        <div style="flex: 1; overflow: auto; background: #F8FAFC; padding: 20px; display: flex; justify-content: center;">
+          <div style="width: 100%; max-width: 400px; background: white; border-radius: 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.08); overflow: hidden; display: flex; flex-direction: column;">
+            
+            <div style="padding: 16px; border-bottom: 1px solid #E2E8F0; display: flex; align-items: center; gap: 12px; background: #ffffff;">
+              <img src="${chat.avatar}" style="width: 40px; height: 40px; border-radius: 50%; object-fit: cover;">
+              <div>
+                <div style="font-weight: 600; color: #0F172A;">${chat.name}</div>
+                <div style="font-size: 0.75rem; color: #64748B;">HTML Document Format</div>
+              </div>
+            </div>
+            
+            <div style="padding: 16px; flex: 1; overflow-y: auto; background: #ffffff; display: flex; flex-direction: column; gap: 12px; max-height: 50vh;">
+              ${chat.messages.slice(0, 5).map(m => {
+                const isMe = m.sender === 'outgoing';
+                const bg = isMe ? '#10B981' : '#F1F5F9';
+                const color = isMe ? '#FFFFFF' : '#0F172A';
+                return `
+                  <div style="align-self: ${isMe ? 'flex-end' : 'flex-start'}; max-width: 80%; background: ${bg}; color: ${color}; padding: 8px 12px; border-radius: 12px; font-size: 0.85rem;">
+                    ${m.text || '[Media]'}
+                  </div>
+                `;
+              }).join('')}
+              ${chat.messages.length > 5 ? `<div style="text-align: center; color: #94A3B8; font-size: 0.75rem; margin-top: 8px;">+ ${chat.messages.length - 5} more messages...</div>` : ''}
+            </div>
+          </div>
+        </div>
+
+        <!-- Footer Actions -->
+        <div style="padding: 20px; background: var(--bg-card); border-top: 1px solid var(--border-light); display: flex; gap: 12px;">
+          <button id="cancel-export-btn" style="flex: 1; padding: 14px; border-radius: 12px; border: 1px solid var(--border-color); background: transparent; color: var(--text-main); font-weight: 600; cursor: pointer;">Cancel</button>
+          <button id="confirm-download-export-btn" style="flex: 2; padding: 14px; border-radius: 12px; border: none; background: var(--primary); color: white; font-weight: 600; cursor: pointer; display: flex; justify-content: center; align-items: center; gap: 8px;">
+            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+            Download .HTML
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+let activeCallTimer = null;
+let activeCallSeconds = 0;
+
+function bindAudioCallEvents(state) {
+  // Call initialization from Chat Details
+  const audioCallBtn = document.getElementById('audio-call-btn');
+  if (audioCallBtn) {
+    audioCallBtn.addEventListener('click', () => {
+      chatHeaderMenuOpen = false; // Close menu on click
+      state.activeCall = {
+        chatId: state.activeChatId,
+        status: 'ringing'
+      };
+      AppState.notify();
+      
+      // Simulate answer after 3 seconds
+      setTimeout(() => {
+        if (state.activeCall && state.activeCall.status === 'ringing') {
+          state.activeCall.status = 'active';
+          state.activeCall.startTime = Date.now();
+          AppState.notify();
+        }
+      }, 3000);
+    });
+  }
+
+  // Chat Block/Report Button
+  const blockReportBtn = document.getElementById('block-report-btn');
+  if (blockReportBtn) {
+    blockReportBtn.addEventListener('click', () => {
+      chatHeaderMenuOpen = false; // Close menu on click
+      blockReportTargetId = state.activeChatId;
+      AppState.notify();
+    });
+  }
+
+  // Header Menu Toggle
+  const chatHeaderMenuBtn = document.getElementById('chat-header-menu-btn');
+  if (chatHeaderMenuBtn) {
+    chatHeaderMenuBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      chatHeaderMenuOpen = !chatHeaderMenuOpen;
+      AppState.notify();
+    });
+  }
+
+  // Auto-close menu on outside click
+  const closeMenuOnClickOutside = () => {
+    if (chatHeaderMenuOpen) {
+      chatHeaderMenuOpen = false;
+      AppState.notify();
+    }
+  };
+  document.body.removeEventListener('click', closeMenuOnClickOutside);
+  document.body.addEventListener('click', closeMenuOnClickOutside);
+
+  // Block Modal Events
+  const closeBlockBtn = document.getElementById('close-block-modal-btn');
+  if (closeBlockBtn) {
+    closeBlockBtn.addEventListener('click', () => {
+      blockReportTargetId = null;
+      AppState.notify();
+    });
+  }
+
+  const confirmBlockBtn = document.getElementById('confirm-block-btn');
+  if (confirmBlockBtn) {
+    confirmBlockBtn.addEventListener('click', () => {
+      const select = document.getElementById('report-reason-select');
+      const reason = select ? select.value : 'none';
+      AppState.blockAndReportContact(blockReportTargetId, reason);
+      blockReportTargetId = null;
+    });
+  }
+
+  // Export Chat Event
+  const exportChatBtn = document.getElementById('export-chat-btn');
+  if (exportChatBtn) {
+    exportChatBtn.addEventListener('click', () => {
+      chatHeaderMenuOpen = false;
+      AppState.openExportPreview(state.activeChatId);
+    });
+  }
+
+  // Export Preview Modal Events
+  const closeExportBtn = document.getElementById('close-export-preview-btn');
+  const cancelExportBtn = document.getElementById('cancel-export-btn');
+  const handleCloseExport = () => { AppState.closeExportPreview(); };
+  if (closeExportBtn) closeExportBtn.addEventListener('click', handleCloseExport);
+  if (cancelExportBtn) cancelExportBtn.addEventListener('click', handleCloseExport);
+
+  const confirmDownloadBtn = document.getElementById('confirm-download-export-btn');
+  if (confirmDownloadBtn) {
+    confirmDownloadBtn.addEventListener('click', () => {
+      const chat = state.chats.find(c => c.id === state.activeExportPreviewId);
+      if (chat) {
+        const htmlContent = generateModernChatExport(chat, state);
+        const blob = new Blob([htmlContent], { type: 'text/html' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `Omni_Chat_Export_${chat.name.replace(/\\s+/g, '_')}.html`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      }
+      AppState.closeExportPreview();
+    });
+  }
+
+  // Clear Chat Event
+  const clearChatBtn = document.getElementById('clear-chat-btn');
+  if (clearChatBtn) {
+    clearChatBtn.addEventListener('click', () => {
+      chatHeaderMenuOpen = false;
+      const confirmClear = confirm('Are you sure you want to clear this chat history?');
+      if (confirmClear) {
+        AppState.clearChatHistory(state.activeChatId);
+      } else {
+        AppState.notify();
+      }
+    });
+  }
+
+  // Disappearing Messages Event
+  const disappearMsgBtn = document.getElementById('disappear-msg-btn');
+  if (disappearMsgBtn) {
+    disappearMsgBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      chatHeaderMenuOpen = false;
+      AppState.openDisappearingMessages(state.activeChatId);
+    });
+  }
+
+  // Change Theme Event
+  const changeThemeBtn = document.getElementById('change-theme-btn');
+  if (changeThemeBtn) {
+    changeThemeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      chatHeaderMenuOpen = false;
+      chatThemeModalOpen = true;
+      AppState.notify();
+    });
+  }
+
+  // Close Theme Picker
+  const closeThemePickerBtn = document.getElementById('close-theme-picker-btn');
+  if (closeThemePickerBtn) {
+    closeThemePickerBtn.addEventListener('click', () => {
+      chatThemeModalOpen = false;
+      AppState.notify();
+    });
+  }
+
+  // Select Theme
+  const themeCards = document.querySelectorAll('.theme-picker-card');
+  themeCards.forEach(card => {
+    card.addEventListener('click', (e) => {
+      const themeId = e.currentTarget.getAttribute('data-theme-id');
+      AppState.setChatTheme(state.activeChatId, themeId);
+      chatThemeModalOpen = false; // close automatically on selection
+    });
+  });
+
+  // Disappear Modal Events
+  const closeDisappearModalBtn = document.getElementById('close-disappear-modal-btn');
+  if (closeDisappearModalBtn) {
+    closeDisappearModalBtn.addEventListener('click', () => {
+      AppState.closeDisappearingMessages();
+    });
+  }
+  
+  const disappearModalOverlay = document.getElementById('disappear-modal-overlay');
+  if (disappearModalOverlay) {
+    disappearModalOverlay.addEventListener('click', () => {
+      AppState.closeDisappearingMessages();
+    });
+  }
+
+  // Update styling dynamically when user clicks a radio option
+  const disappearRadios = document.querySelectorAll('input[name="disappear-timer"]');
+  disappearRadios.forEach(radio => {
+    radio.addEventListener('change', (e) => {
+      document.querySelectorAll('input[name="disappear-timer"]').forEach(r => {
+        const label = r.closest('label');
+        if (r.checked) {
+          label.style.background = 'rgba(30, 64, 175, 0.1)';
+          label.style.borderColor = 'var(--primary)';
+          label.querySelector('div').style.color = 'var(--primary)';
+        } else {
+          label.style.background = 'var(--bg-main)';
+          label.style.borderColor = 'var(--border-light)';
+          label.querySelector('div').style.color = 'var(--text-main)';
+        }
+      });
+    });
+  });
+
+  const saveDisappearTimerBtn = document.getElementById('save-disappear-timer-btn');
+  if (saveDisappearTimerBtn) {
+    saveDisappearTimerBtn.addEventListener('click', () => {
+      const selectedRadio = document.querySelector('input[name="disappear-timer"]:checked');
+      if (selectedRadio) {
+        AppState.setDisappearingTimer(state.activeChatId, selectedRadio.value);
+        
+        // Show success toast
+        const toast = document.createElement('div');
+        toast.className = 'status-feedback-toast show';
+        const labels = {
+          'off': 'Disappearing messages turned off',
+          '24h': 'Messages will disappear after 24 hours',
+          '7d': 'Messages will disappear after 7 days',
+          '90d': 'Messages will disappear after 90 days'
+        };
+        toast.textContent = labels[selectedRadio.value];
+        toast.style.position = 'fixed';
+        toast.style.zIndex = '10000';
+        document.body.appendChild(toast);
+        
+        setTimeout(() => {
+          toast.classList.remove('show');
+          setTimeout(() => toast.remove(), 300);
+        }, 3000);
+      }
+    });
+  }
+
+  // Inside Call Overlay
+  if (state.activeCall) {
+    const endCallBtn = document.getElementById('call-end-btn');
+    if (endCallBtn) {
+      endCallBtn.addEventListener('click', () => {
+        state.activeCall = null;
+        if (activeCallTimer) {
+          clearInterval(activeCallTimer);
+          activeCallTimer = null;
+        }
+        AppState.notify();
+      });
+    }
+    
+    // Timer Logic for Active Calls
+    const statusText = document.getElementById('call-status-text');
+    if (state.activeCall.status === 'active' && statusText) {
+      if (!activeCallTimer) {
+        activeCallSeconds = 0;
+        activeCallTimer = setInterval(() => {
+          if (!state.activeCall) {
+            clearInterval(activeCallTimer);
+            activeCallTimer = null;
+            return;
+          }
+          activeCallSeconds++;
+          const m = String(Math.floor(activeCallSeconds / 60)).padStart(2, '0');
+          const s = String(activeCallSeconds % 60).padStart(2, '0');
+          const statusTextEl = document.getElementById('call-status-text');
+          if (statusTextEl) {
+            statusTextEl.textContent = `${m}:${s}`;
+          }
+        }, 1000);
+      }
+    }
+    
+    // Toggle Mute / Speaker Visuals
+    const muteBtn = document.getElementById('call-mute-btn');
+    if (muteBtn) {
+      muteBtn.addEventListener('click', () => {
+        muteBtn.style.background = muteBtn.style.background.includes('255, 255, 255, 0.4') 
+          ? 'rgba(255,255,255,0.15)' 
+          : 'rgba(255,255,255,0.4)';
+      });
+    }
+    
+    const speakerBtn = document.getElementById('call-speaker-btn');
+    if (speakerBtn) {
+      speakerBtn.addEventListener('click', () => {
+        speakerBtn.style.background = speakerBtn.style.background.includes('255, 255, 255, 0.4') 
+          ? 'rgba(255,255,255,0.15)' 
+          : 'rgba(255,255,255,0.4)';
+      });
+    }
+  }
+}
+
 
 /* -------------------------------------------------------------
  * Onboarding Views Renderers
@@ -249,7 +860,7 @@ function renderOnboarding(userState) {
       <div class="onboarding-screen">
         <div class="onboarding-body">
           <div class="onboarding-logo">
-            <img src="/omni-icon.png" width="90" height="90" alt="Omni" style="display:block; object-fit:contain; margin: 0 auto;" />
+            <img src="/Omnilogo.png.png" width="90" height="90" alt="Omni" style="display:block; object-fit:contain; margin: 0 auto;" />
           </div>
           <div style="display:flex; justify-content:center; margin-bottom:4px;">
             <img src="/omni-wordmark.png" height="36" alt="Omni" style="display:block; object-fit:contain;" />
@@ -258,12 +869,63 @@ function renderOnboarding(userState) {
           
           <div class="phone-input-group">
             <select class="country-select" id="country-select">
-              <option value="+971" ${selectedCountryCode === '+971' ? 'selected' : ''}>+971 🇦🇪</option>
+              <option value="+213" ${selectedCountryCode === '+213' ? 'selected' : ''}>+213 🇩🇿</option>
+              <option value="+244" ${selectedCountryCode === '+244' ? 'selected' : ''}>+244 🇦🇴</option>
+              <option value="+229" ${selectedCountryCode === '+229' ? 'selected' : ''}>+229 🇧🇯</option>
+              <option value="+267" ${selectedCountryCode === '+267' ? 'selected' : ''}>+267 🇧🇼</option>
+              <option value="+226" ${selectedCountryCode === '+226' ? 'selected' : ''}>+226 🇧🇫</option>
+              <option value="+257" ${selectedCountryCode === '+257' ? 'selected' : ''}>+257 🇧🇮</option>
+              <option value="+238" ${selectedCountryCode === '+238' ? 'selected' : ''}>+238 🇨🇻</option>
+              <option value="+237" ${selectedCountryCode === '+237' ? 'selected' : ''}>+237 🇨🇲</option>
+              <option value="+236" ${selectedCountryCode === '+236' ? 'selected' : ''}>+236 🇨🇫</option>
+              <option value="+235" ${selectedCountryCode === '+235' ? 'selected' : ''}>+235 🇹🇩</option>
+              <option value="+269" ${selectedCountryCode === '+269' ? 'selected' : ''}>+269 🇰🇲</option>
+              <option value="+242" ${selectedCountryCode === '+242' ? 'selected' : ''}>+242 🇨🇬</option>
+              <option value="+243" ${selectedCountryCode === '+243' ? 'selected' : ''}>+243 🇨🇩</option>
+              <option value="+225" ${selectedCountryCode === '+225' ? 'selected' : ''}>+225 🇨🇮</option>
+              <option value="+253" ${selectedCountryCode === '+253' ? 'selected' : ''}>+253 🇩🇯</option>
+              <option value="+20" ${selectedCountryCode === '+20' ? 'selected' : ''}>+20 🇪🇬</option>
+              <option value="+240" ${selectedCountryCode === '+240' ? 'selected' : ''}>+240 🇬🇶</option>
+              <option value="+291" ${selectedCountryCode === '+291' ? 'selected' : ''}>+291 🇪🇷</option>
+              <option value="+268" ${selectedCountryCode === '+268' ? 'selected' : ''}>+268 🇸🇿</option>
+              <option value="+251" ${selectedCountryCode === '+251' ? 'selected' : ''}>+251 🇪🇹</option>
+              <option value="+241" ${selectedCountryCode === '+241' ? 'selected' : ''}>+241 🇬🇦</option>
+              <option value="+220" ${selectedCountryCode === '+220' ? 'selected' : ''}>+220 🇬🇲</option>
+              <option value="+233" ${selectedCountryCode === '+233' ? 'selected' : ''}>+233 🇬🇭</option>
+              <option value="+224" ${selectedCountryCode === '+224' ? 'selected' : ''}>+224 🇬🇳</option>
+              <option value="+245" ${selectedCountryCode === '+245' ? 'selected' : ''}>+245 🇬🇼</option>
+              <option value="+254" ${selectedCountryCode === '+254' ? 'selected' : ''}>+254 🇰🇪</option>
+              <option value="+266" ${selectedCountryCode === '+266' ? 'selected' : ''}>+266 🇱🇸</option>
+              <option value="+231" ${selectedCountryCode === '+231' ? 'selected' : ''}>+231 🇱🇷</option>
+              <option value="+218" ${selectedCountryCode === '+218' ? 'selected' : ''}>+218 🇱🇾</option>
+              <option value="+261" ${selectedCountryCode === '+261' ? 'selected' : ''}>+261 🇲🇬</option>
+              <option value="+265" ${selectedCountryCode === '+265' ? 'selected' : ''}>+265 🇲🇼</option>
+              <option value="+223" ${selectedCountryCode === '+223' ? 'selected' : ''}>+223 🇲🇱</option>
+              <option value="+222" ${selectedCountryCode === '+222' ? 'selected' : ''}>+222 🇲🇷</option>
+              <option value="+230" ${selectedCountryCode === '+230' ? 'selected' : ''}>+230 🇲🇺</option>
+              <option value="+212" ${selectedCountryCode === '+212' ? 'selected' : ''}>+212 🇲🇦</option>
+              <option value="+258" ${selectedCountryCode === '+258' ? 'selected' : ''}>+258 🇲🇿</option>
+              <option value="+264" ${selectedCountryCode === '+264' ? 'selected' : ''}>+264 🇳🇦</option>
+              <option value="+227" ${selectedCountryCode === '+227' ? 'selected' : ''}>+227 🇳🇪</option>
               <option value="+234" ${selectedCountryCode === '+234' ? 'selected' : ''}>+234 🇳🇬</option>
+              <option value="+250" ${selectedCountryCode === '+250' ? 'selected' : ''}>+250 🇷🇼</option>
+              <option value="+239" ${selectedCountryCode === '+239' ? 'selected' : ''}>+239 🇸🇹</option>
+              <option value="+221" ${selectedCountryCode === '+221' ? 'selected' : ''}>+221 🇸🇳</option>
+              <option value="+248" ${selectedCountryCode === '+248' ? 'selected' : ''}>+248 🇸🇨</option>
+              <option value="+232" ${selectedCountryCode === '+232' ? 'selected' : ''}>+232 🇸🇱</option>
+              <option value="+252" ${selectedCountryCode === '+252' ? 'selected' : ''}>+252 🇸🇴</option>
+              <option value="+27" ${selectedCountryCode === '+27' ? 'selected' : ''}>+27 🇿🇦</option>
+              <option value="+211" ${selectedCountryCode === '+211' ? 'selected' : ''}>+211 🇸🇸</option>
+              <option value="+249" ${selectedCountryCode === '+249' ? 'selected' : ''}>+249 🇸🇩</option>
+              <option value="+255" ${selectedCountryCode === '+255' ? 'selected' : ''}>+255 🇹🇿</option>
+              <option value="+228" ${selectedCountryCode === '+228' ? 'selected' : ''}>+228 🇹🇬</option>
+              <option value="+216" ${selectedCountryCode === '+216' ? 'selected' : ''}>+216 🇹🇳</option>
+              <option value="+256" ${selectedCountryCode === '+256' ? 'selected' : ''}>+256 🇺🇬</option>
+              <option value="+260" ${selectedCountryCode === '+260' ? 'selected' : ''}>+260 🇿🇲</option>
+              <option value="+263" ${selectedCountryCode === '+263' ? 'selected' : ''}>+263 🇿🇼</option>
+              <option value="+971" ${selectedCountryCode === '+971' ? 'selected' : ''}>+971 🇦🇪</option>
               <option value="+1" ${selectedCountryCode === '+1' ? 'selected' : ''}>+1 🇺🇸</option>
               <option value="+44" ${selectedCountryCode === '+44' ? 'selected' : ''}>+44 🇬🇧</option>
-              <option value="+233" ${selectedCountryCode === '+233' ? 'selected' : ''}>+233 🇬🇭</option>
-              <option value="+254" ${selectedCountryCode === '+254' ? 'selected' : ''}>+254 🇰🇪</option>
             </select>
             <input type="tel" class="phone-input" id="phone-input" placeholder="Phone number" value="${enteredPhone}">
           </div>
@@ -355,6 +1017,40 @@ function renderOnboarding(userState) {
             Enter Omni Space
           </button>
         </div>
+    `;
+  }
+
+  if (onboardingStep === 'restore') {
+    return `
+      <div class="onboarding-screen" style="padding-top: 40px;">
+        <div class="onboarding-body" style="margin-top: 10px;">
+          <h2 class="onboarding-title" style="font-size: 1.8rem; margin-bottom: 4px;">Restore Backup</h2>
+          <p class="onboarding-subtitle" style="margin-bottom: 24px;">Do you have a previous chat backup saved to Google Drive? Connect your account to check.</p>
+          
+          <div style="background: var(--bg-card); padding: 20px; border-radius: 12px; margin-bottom: 24px; text-align: center;">
+            <div style="margin: 0 auto 16px; width: 64px; height: 64px; border-radius: 50%; background: rgba(59, 130, 246, 0.1); display: flex; align-items: center; justify-content: center; color: var(--primary);">
+              ${SVG.Phone('#3B82F6')}
+            </div>
+            
+            ${state.drive && state.drive.connected ? `
+              <div style="color: var(--text-main); margin-bottom: 8px;">Connected as: <b>${state.drive.email}</b></div>
+              ${state.drive.backups && state.drive.backups.length > 0 ? `
+                <div style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 16px;">
+                  Found backup from ${new Date(state.drive.lastBackupTime).toLocaleString()} (${state.drive.lastBackupSize})
+                </div>
+                <button class="btn-primary" id="onboard-restore-btn" data-id="${state.drive.backups[0].id}">Restore Now</button>
+              ` : `
+                <div style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 16px;">No backups found on this account.</div>
+              `}
+            ` : `
+              <button class="btn-primary" id="onboard-connect-drive-btn" style="width: 100%; margin-bottom: 12px;">Connect Google Drive</button>
+            `}
+          </div>
+          
+          <button style="width: 100%; padding: 14px; border-radius: 12px; border: none; background: transparent; color: var(--text-muted); font-weight: 600; cursor: pointer;" id="skip-restore-btn">
+            Skip for now
+          </button>
+        </div>
       </div>
     `;
   }
@@ -366,6 +1062,35 @@ function bindOnboardingEvents() {
   const completeOnboardingBtn = document.getElementById('complete-onboarding-btn');
   const whatsappLoginBtn = document.getElementById('whatsapp-login-btn');
   const otpBackBtn = document.getElementById('otp-back-btn');
+  
+  const onboardConnectDriveBtn = document.getElementById('onboard-connect-drive-btn');
+  if (onboardConnectDriveBtn) {
+    onboardConnectDriveBtn.addEventListener('click', () => {
+      AppState.connectDrive();
+    });
+  }
+
+  const onboardRestoreBtn = document.getElementById('onboard-restore-btn');
+  if (onboardRestoreBtn) {
+    onboardRestoreBtn.addEventListener('click', async () => {
+      onboardRestoreBtn.innerText = 'Restoring...';
+      const fileId = onboardRestoreBtn.getAttribute('data-id');
+      const success = await AppState.restoreFromDrive(fileId);
+      if (success) {
+        AppState.setActiveTab('chats');
+      } else {
+        onboardRestoreBtn.innerText = 'Restore Failed';
+      }
+    });
+  }
+
+  const skipRestoreBtn = document.getElementById('skip-restore-btn');
+  if (skipRestoreBtn) {
+    skipRestoreBtn.addEventListener('click', () => {
+      onboardingStep = 'profile';
+      AppState.notify();
+    });
+  }
   
   if (getOtpBtn) {
     getOtpBtn.addEventListener('click', async () => {
@@ -427,7 +1152,7 @@ function bindOnboardingEvents() {
           if (AppState.state.user.onboarded) {
             AppState.setActiveTab('chats');
           } else {
-            onboardingStep = 'profile';
+            onboardingStep = 'restore';
             AppState.notify();
           }
         } else {
@@ -495,29 +1220,25 @@ function renderActiveView(state) {
  * ------------------------------------------------------------- */
 function renderChatListItems(state) {
   const query = chatsSearchQuery.toLowerCase().trim();
-  const filtered = query
+  let filtered = query
     ? state.chats.filter(c => !c.isGroup && (
         c.name.toLowerCase().includes(query) ||
         (c.lastMessage || '').toLowerCase().includes(query)
       ))
     : state.chats.filter(c => !c.isGroup);
 
+  filtered.sort((a, b) => {
+    if (a.isChatPinned && !b.isChatPinned) return -1;
+    if (!a.isChatPinned && b.isChatPinned) return 1;
+    return 0;
+  });
+
   if (filtered.length === 0) {
     return query
-      ? `<div class="chats-empty-state">
-           <div class="chats-empty-icon">
-             <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#CBD5E1" stroke-width="1.5" stroke-linecap="round"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-           </div>
-           <p class="chats-empty-title">No results for "<strong>${chatsSearchQuery}</strong>"</p>
-           <p class="chats-empty-sub">Try a different name or message</p>
+      ? `<div class="chats-empty-state" style="opacity: 0.5; margin-top: 40px;">
+           <p class="chats-empty-title" style="font-size: 0.95rem;">No results for "<strong>${chatsSearchQuery}</strong>"</p>
          </div>`
-      : `<div class="chats-empty-state">
-           <div class="chats-empty-icon">
-             <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#CBD5E1" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
-           </div>
-           <p class="chats-empty-title">No conversations yet</p>
-           <p class="chats-empty-sub">Tap <strong>+</strong> to start your first chat</p>
-         </div>`;
+      : ''; // Removed the default "No conversations yet" placeholder per user request
   }
 
   return filtered.map(chat => {
@@ -537,7 +1258,7 @@ function renderChatListItems(state) {
         </div>
         <div class="chat-info">
           <div class="chat-row">
-            <span class="chat-name">${highlightMatch(chat.name, chatsSearchQuery)}</span>
+            <span class="chat-name">${highlightMatch(chat.name, chatsSearchQuery)}${chat.isChatPinned ? ' <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="var(--text-muted)" stroke="none" style="margin-left:4px; vertical-align:middle;"><path d="M16 11V6.5a4 4 0 0 0-8 0V11l-2 3v2h5.5v5l1.5 2 1.5-2v-5H20v-2l-2-3z"></path></svg>' : ''}</span>
             <span class="chat-time">${chat.time}</span>
           </div>
           <div class="chat-message-row">
@@ -567,7 +1288,7 @@ function renderChatsTab(state) {
     if (!chat) return '';
     
     return `
-      <div class="chat-detail-overlay">
+      <div class="chat-detail-overlay ${chat.theme ? 'theme-' + chat.theme : ''}">
         <!-- Glass chat header -->
         <header class="chat-detail-header">
           <button class="icon-btn" id="chat-back-btn">
@@ -583,9 +1304,39 @@ function renderChatsTab(state) {
               <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#10B981" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="8.5" cy="7" r="4"></circle><line x1="20" y1="8" x2="20" y2="14"></line><line x1="23" y1="11" x2="17" y2="11"></line></svg>
             </button>
           ` : `
-            <button class="icon-btn" title="Call Contact">
-              <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="2.5" stroke-linecap="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
-            </button>
+            <div style="position: relative;">
+              <button class="icon-btn" id="chat-header-menu-btn" title="More Options">
+                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#0F172A" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"></circle><circle cx="12" cy="5" r="1"></circle><circle cx="12" cy="19" r="1"></circle></svg>
+              </button>
+              ${chatHeaderMenuOpen ? `
+                <div id="chat-header-dropdown" style="position: absolute; top: 100%; right: 0; background: var(--bg-card); border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); padding: 8px; width: 220px; z-index: 100; border: 1px solid var(--border-light); margin-top: 8px;">
+                  <div class="dropdown-item" id="audio-call-btn" style="display: flex; align-items: center; gap: 8px; padding: 12px; border-radius: 8px; cursor: pointer; color: var(--text-main); font-size: 0.9rem; font-weight: 500;">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
+                    Audio Call
+                  </div>
+                  <div class="dropdown-item" id="export-chat-btn" style="display: flex; align-items: center; gap: 8px; padding: 12px; border-radius: 8px; cursor: pointer; color: var(--text-main); font-size: 0.9rem; font-weight: 500; margin-top: 4px;">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                    Export Chat
+                  </div>
+                  <div class="dropdown-item" id="clear-chat-btn" style="display: flex; align-items: center; gap: 8px; padding: 12px; border-radius: 8px; cursor: pointer; color: var(--text-main); font-size: 0.9rem; font-weight: 500; margin-top: 4px;">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path><line x1="10" y1="11" x2="10" y2="17"></line><line x1="14" y1="11" x2="14" y2="17"></line></svg>
+                    Clear Chat
+                  </div>
+                  <div class="dropdown-item" id="change-theme-btn" style="display: flex; align-items: center; gap: 8px; padding: 12px; border-radius: 8px; cursor: pointer; color: var(--primary); font-size: 0.9rem; font-weight: 500; margin-top: 4px;">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"></path></svg>
+                    Change Theme
+                  </div>
+                  <div class="dropdown-item" id="disappear-msg-btn" style="display: flex; align-items: center; gap: 8px; padding: 12px; border-radius: 8px; cursor: pointer; color: var(--text-main); font-size: 0.9rem; font-weight: 500; margin-top: 4px;">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+                    Disappearing Messages
+                  </div>
+                  <div class="dropdown-item" id="block-report-btn" style="display: flex; align-items: center; gap: 8px; padding: 12px; border-radius: 8px; cursor: pointer; color: #DC2626; font-size: 0.9rem; font-weight: 500; margin-top: 4px;">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#DC2626" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"></line></svg>
+                    Block & Report
+                  </div>
+                </div>
+              ` : ''}
+            </div>
           `}
         </header>
         
@@ -595,13 +1346,44 @@ function renderChatsTab(state) {
             <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
             Messages and calls are end-to-end encrypted. No one outside of this chat can read or listen to them.
           </div>
+          
+          ${chat.messages.filter(m => m.isPinned).length > 0 ? `
+            <div class="pinned-messages-banner" style="position: sticky; top: 0; background: rgba(255, 255, 255, 0.95); backdrop-filter: blur(4px); padding: 12px; margin: 0 -20px 16px -20px; border-bottom: 1px solid var(--border-light); z-index: 10;">
+              <div style="font-size: 0.75rem; font-weight: 700; color: var(--primary); margin-bottom: 4px; display: flex; align-items: center; gap: 4px;">
+                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M16 11V6.5a4 4 0 0 0-8 0V11l-2 3v2h5.5v5l1.5 2 1.5-2v-5H20v-2l-2-3z"></path></svg>
+                Pinned Messages (${chat.messages.filter(m => m.isPinned).length})
+              </div>
+              ${chat.messages.filter(m => m.isPinned).map(pm => `
+                <div style="font-size: 0.85rem; color: var(--text-main); margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-left: 2px solid var(--primary); padding-left: 8px;">
+                  ${pm.text || 'Attached Media'}
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+
           ${chat.messages.map(msg => `
             ${msg.sender === 'system' ? `
               <div style="text-align: center; margin: 10px 0;">
                 <span style="background: rgba(0,0,0,0.05); color: var(--text-muted); font-size: 0.75rem; padding: 4px 12px; border-radius: 12px;">${msg.text}</span>
               </div>
             ` : `
-            <div class="message-bubble ${msg.sender}" data-msg-id="${msg.id}">
+            <div class="message-bubble ${msg.sender} ${msg.isPinned ? 'pinned-bubble' : ''}" data-msg-id="${msg.id}" style="${msg.isPinned ? 'border: 1px solid var(--primary);' : ''}">
+              ${msg.isPinned ? `
+                <div style="position: absolute; top: -8px; right: -8px; color: var(--primary); background: white; border-radius: 50%; padding: 2px; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M16 11V6.5a4 4 0 0 0-8 0V11l-2 3v2h5.5v5l1.5 2 1.5-2v-5H20v-2l-2-3z"></path></svg>
+                </div>
+              ` : ''}
+
+              <!-- Replied Message Snippet -->
+              ${msg.replyTo ? `
+                <div style="background: rgba(0,0,0,0.05); border-left: 3px solid var(--primary); padding: 8px; border-radius: 4px; margin-bottom: 8px; font-size: 0.85rem; opacity: 0.9;">
+                  <div style="font-weight: bold; color: var(--primary); margin-bottom: 2px;">Replied Message</div>
+                  <div style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-main);">
+                    ${msg.replyTo.text || 'Media Attachment'}
+                  </div>
+                </div>
+              ` : ''}
+              
               <!-- Render nested shared post layout if sharing occurred -->
               ${msg.sharedCard ? `
                 <div class="shared-post-bubble-card">
@@ -620,6 +1402,32 @@ function renderChatsTab(state) {
                 </div>
               ` : ''}
               
+              ${msg.mediaItems ? `
+                <div class="post-media-grid" style="grid-template-columns: ${msg.mediaItems.length > 1 ? '1fr 1fr' : '1fr'}; gap: 8px; margin-bottom: 8px;">
+                  ${msg.mediaItems.map(img => {
+                    if (img.startsWith('[VIDEO]')) {
+                      return `<video src="${img.replace('[VIDEO]', '')}" class="post-media-video discover-media-item" controls style="width:100%; border-radius:12px; background:#000;"></video>`;
+                    }
+                    if (img.startsWith('[MUSIC]')) {
+                      return `<div style="background:rgba(0,0,0,0.05); padding:12px; border-radius:12px; border:1px solid rgba(0,0,0,0.1); display:flex; align-items:center; gap:12px;">
+                        <div style="background:#FEF3C7; color:#D97706; padding:8px; border-radius:50%;"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg></div>
+                        <audio src="${img.replace('[MUSIC]', '')}" controls style="width:100%; height:32px;"></audio>
+                      </div>`;
+                    }
+                    if (img.startsWith('[DOC]')) {
+                      return `<div class="discover-doc-card" style="background:rgba(0,0,0,0.05); padding:12px; border-radius:12px; border:1px solid rgba(0,0,0,0.1); display:flex; align-items:center; gap:12px;">
+                        <div style="background:#E0E7FF; color:#4F46E5; padding:8px; border-radius:8px;"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg></div>
+                        <div style="flex:1; overflow:hidden;">
+                          <div style="font-weight:600; font-size:0.9rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Document Attached</div>
+                          <a href="${img.replace('[DOC]', '')}" target="_blank" style="font-size:0.8rem; text-decoration:none; color:inherit;">View</a>
+                        </div>
+                      </div>`;
+                    }
+                    return `<img src="${img}" class="post-media-img discover-media-item" data-src="${img}" data-type="image" alt="Attachment" style="cursor:pointer; max-width: 200px;">`;
+                  }).join('')}
+                </div>
+              ` : ''}
+
               ${msg.type === 'voice' ? `
                 <div class="voice-message-bubble">
                   <button class="voice-play-btn ${msg.sender}" data-voice-id="${msg.id}">
@@ -632,11 +1440,12 @@ function renderChatsTab(state) {
                   </div>
                   <div class="voice-speed-pill" data-speed="1">1x</div>
                 </div>
-              ` : `
+              ` : msg.text ? `
                 <div class="bubble-text">${msg.text}</div>
-              `}
+              ` : ''}
               
               <div class="message-time">
+                ${msg.isEdited ? '<span style="font-style: italic; opacity: 0.8; margin-right: 4px;">Edited</span>' : ''}
                 ${msg.time} 
                 ${msg.sender === 'outgoing' ? SVG.DoubleCheck('#93C5FD') : ''}
               </div>
@@ -645,10 +1454,51 @@ function renderChatsTab(state) {
           `).join('')}
         </div>
         
+        <!-- Chat Attachment Menu (Hidden by default) -->
+        <div id="chat-attachment-menu" style="display: none; position: absolute; bottom: 80px; left: 16px; background: var(--bg-card); border-radius: 16px; padding: 12px; box-shadow: 0 4px 20px rgba(0,0,0,0.15); border: 1px solid var(--border-light); z-index: 100; flex-direction: column; gap: 8px;">
+          <button class="chat-attachment-option-btn" data-type="image" style="display: flex; align-items: center; gap: 12px; padding: 12px 16px; background: none; border: none; width: 100%; text-align: left; font-size: 0.95rem; font-weight: 600; color: var(--text-main); cursor: pointer; border-radius: 8px; transition: background 0.2s;">
+            <div style="background: #E0E7FF; color: #4F46E5; padding: 8px; border-radius: 50%;"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg></div>
+            Photo / Video
+          </button>
+          <button class="chat-attachment-option-btn" data-type="music" style="display: flex; align-items: center; gap: 12px; padding: 12px 16px; background: none; border: none; width: 100%; text-align: left; font-size: 0.95rem; font-weight: 600; color: var(--text-main); cursor: pointer; border-radius: 8px; transition: background 0.2s;">
+            <div style="background: #FEF3C7; color: #D97706; padding: 8px; border-radius: 50%;"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg></div>
+            Audio / Music
+          </button>
+          <button class="chat-attachment-option-btn" data-type="doc" style="display: flex; align-items: center; gap: 12px; padding: 12px 16px; background: none; border: none; width: 100%; text-align: left; font-size: 0.95rem; font-weight: 600; color: var(--text-main); cursor: pointer; border-radius: 8px; transition: background 0.2s;">
+            <div style="background: #D1FAE5; color: #059669; padding: 8px; border-radius: 50%;"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg></div>
+            Document
+          </button>
+        </div>
+
+        ${state.chatAttachment ? `
+          <div class="chat-attachment-preview" style="position: absolute; bottom: 80px; left: 16px; right: 16px; background: var(--bg-card); border-radius: 12px; padding: 12px; display: flex; align-items: center; gap: 12px; border: 1px solid var(--border-light); box-shadow: 0 4px 12px rgba(0,0,0,0.1);">
+            <div style="flex: 1; font-size: 0.85rem; color: var(--text-main); font-weight: 600;">
+              Attachment: ${state.chatAttachment.type.toUpperCase()}
+            </div>
+            <button class="icon-btn" id="clear-chat-attachment-btn" style="color: #EF4444; padding: 4px;">
+              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+            </button>
+          </div>
+        ` : ''}
+
+        ${state.chatReplyMessage ? `
+          <div class="chat-reply-preview" style="position: absolute; bottom: 80px; left: 16px; right: 16px; background: var(--bg-card); border-radius: 12px; padding: 12px; display: flex; align-items: center; gap: 12px; border: 1px solid var(--border-light); border-left: 4px solid var(--primary); box-shadow: 0 4px 12px rgba(0,0,0,0.1);">
+            <div style="flex: 1; font-size: 0.85rem; color: var(--text-main); overflow: hidden;">
+              <div style="font-weight: 700; color: var(--primary); margin-bottom: 2px;">Replying to</div>
+              <div style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                ${state.chatReplyMessage.text || 'Media Attachment'}
+              </div>
+            </div>
+            <button class="icon-btn" id="clear-chat-reply-btn" style="color: #64748B; padding: 4px;">
+              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+            </button>
+          </div>
+        ` : ''}
+
         <!-- Message write entry box bar -->
         <div class="chat-input-bar">
-          <button class="icon-btn" id="chat-attachment-btn" title="Attach from My Bag">
-            <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path></svg>
+          <button class="icon-btn" id="chat-attachment-toggle-btn" title="Attach Media or Files">
+            <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
           </button>
           
           <div class="recording-ui" id="mock-recording-ui" style="display: none;">
@@ -663,6 +1513,104 @@ function renderChatsTab(state) {
             <span id="send-icon" style="display: none;">${SVG.Send('white')}</span>
           </button>
         </div>
+
+        <!-- Chat Message Action Bottom Sheet -->
+        <div id="chat-message-action-overlay" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:9998; backdrop-filter:blur(2px); transition: opacity 0.3s;"></div>
+        <div id="chat-message-action-sheet" style="position:fixed; bottom:0; left:0; width:100%; background:var(--bg-card); border-radius:20px 20px 0 0; padding-bottom:env(safe-area-inset-bottom); transform:translateY(100%); transition:transform 0.3s cubic-bezier(0.4, 0, 0.2, 1); z-index:9999; display:flex; flex-direction:column; box-shadow: 0 -4px 20px rgba(0,0,0,0.1);">
+          <div style="padding:16px; text-align:center; border-bottom:1px solid var(--border-light);">
+            <div style="width:40px; height:4px; background:var(--border-light); border-radius:2px; margin:0 auto 12px auto;"></div>
+            <h3 style="margin:0; font-family:var(--font-brand); font-size:1.1rem; color:var(--text-main);">Message Options</h3>
+          </div>
+          <div style="display:flex; flex-direction:column; padding:8px 16px;">
+            <button id="msg-action-reply-btn" style="display:flex; align-items:center; gap:12px; padding:16px; background:none; border:none; width:100%; text-align:left; font-size:1rem; color:var(--text-main); font-weight: 500; cursor: pointer;">
+              <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 17 4 12 9 7"></polyline><path d="M20 18v-2a4 4 0 0 0-4-4H4"></path></svg>
+              <span>Reply</span>
+            </button>
+            <button id="msg-action-forward-btn" style="display:flex; align-items:center; gap:12px; padding:16px; background:none; border:none; width:100%; text-align:left; font-size:1rem; color:var(--text-main); font-weight: 500; cursor: pointer;">
+              <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 17 20 12 15 7"></polyline><path d="M4 18v-2a4 4 0 0 1 4-4h12"></path></svg>
+              <span>Forward Message</span>
+            </button>
+            <button id="msg-action-edit-btn" style="display:flex; align-items:center; gap:12px; padding:16px; background:none; border:none; width:100%; text-align:left; font-size:1rem; color:var(--text-main); font-weight: 500; cursor: pointer;">
+              <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
+              <span>Edit Message</span>
+            </button>
+            <button id="msg-action-pin-btn" style="display:flex; align-items:center; gap:12px; padding:16px; background:none; border:none; width:100%; text-align:left; font-size:1rem; color:var(--text-main); font-weight: 500; cursor: pointer;">
+              <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M16 11V6.5a4 4 0 0 0-8 0V11l-2 3v2h5.5v5l1.5 2 1.5-2v-5H20v-2l-2-3z"></path></svg>
+              <span>Pin / Unpin Message</span>
+            </button>
+            <button id="msg-action-delete-btn" style="display:flex; align-items:center; gap:12px; padding:16px; background:none; border:none; width:100%; text-align:left; font-size:1rem; color:#EF4444; font-weight: 500; cursor: pointer;">
+              <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2 2v2"></path></svg>
+              <span style="color:#EF4444;">Delete Message</span>
+            </button>
+            <button id="msg-action-cancel-btn" style="margin-top:8px; margin-bottom:16px; padding:16px; background:var(--bg-main); border:none; border-radius:12px; font-size:1rem; font-weight:600; color:var(--text-main); cursor: pointer; width: 100%;">Cancel</button>
+          </div>
+        </div>
+
+        <!-- Forward Contact Selection Modal -->
+        ${state.showForwardModal ? `
+          <div id="forward-modal-overlay" style="position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:10000; backdrop-filter:blur(2px);"></div>
+          <div id="forward-modal" style="position:fixed; bottom:0; left:0; width:100%; height:75vh; background:var(--bg-card); border-radius:20px 20px 0 0; z-index:10001; display:flex; flex-direction:column; box-shadow: 0 -4px 20px rgba(0,0,0,0.1);">
+            <div style="padding:16px; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--border-light);">
+              <h3 style="margin:0; font-family:var(--font-brand); font-size:1.1rem; color:var(--text-main);">Forward to...</h3>
+              <button id="forward-modal-close" class="icon-btn">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              </button>
+            </div>
+            <div style="flex:1; overflow-y:auto; padding:16px;">
+              ${state.chats.filter(c => c.id !== state.activeChatId).map(c => `
+                <div class="forward-contact-item" data-chat-id="${c.id}" style="display:flex; align-items:center; gap:16px; padding:12px; border-bottom:1px solid var(--border-light); cursor:pointer;">
+                  <img src="${c.avatar}" style="width:48px; height:48px; border-radius:50%; object-fit:cover;">
+                  <div style="flex:1;">
+                    <div style="font-weight:700; color:var(--text-main); font-size:1rem;">${c.name}</div>
+                  </div>
+                  <button style="background:var(--primary); color:white; border:none; padding:8px 16px; border-radius:20px; font-weight:600; font-size:0.85rem;">Send</button>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+
+        <!-- Disappearing Messages Modal -->
+        ${state.activeDisappearingMessagesChatId === state.activeChatId ? `
+          <div id="disappear-modal-overlay" style="position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:10000; backdrop-filter:blur(2px);"></div>
+          <div id="disappear-modal" style="position:fixed; bottom:0; left:0; width:100%; background:var(--bg-card); border-radius:20px 20px 0 0; z-index:10001; display:flex; flex-direction:column; box-shadow: 0 -4px 20px rgba(0,0,0,0.1); padding: 24px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 20px;">
+              <h3 style="margin:0; font-family:var(--font-brand); font-size:1.2rem; color:var(--text-main);">Disappearing Messages</h3>
+              <button id="close-disappear-modal-btn" class="icon-btn">
+                <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              </button>
+            </div>
+            
+            <p style="color: var(--text-muted); font-size: 0.95rem; margin-top: 0; margin-bottom: 24px; line-height: 1.5;">
+              Make messages in this chat disappear after the selected time. Anyone in the chat can change this setting.
+            </p>
+
+            <div style="display: flex; flex-direction: column; gap: 12px;">
+              ${['off', '24h', '7d', '90d'].map(option => {
+                const labels = {
+                  'off': 'Off',
+                  '24h': '24 hours',
+                  '7d': '7 days',
+                  '90d': '90 days'
+                };
+                const currentTimer = chat.disappearingTimer || 'off';
+                const isSelected = currentTimer === option;
+                
+                return `
+                  <label style="display: flex; align-items: center; justify-content: space-between; padding: 16px; background: ${isSelected ? 'rgba(30, 64, 175, 0.1)' : 'var(--bg-main)'}; border: 1px solid ${isSelected ? 'var(--primary)' : 'var(--border-light)'}; border-radius: 12px; cursor: pointer; transition: all 0.2s;">
+                    <div style="font-weight: 600; color: ${isSelected ? 'var(--primary)' : 'var(--text-main)'}; font-size: 1.05rem;">${labels[option]}</div>
+                    <input type="radio" name="disappear-timer" value="${option}" ${isSelected ? 'checked' : ''} style="width: 20px; height: 20px; accent-color: var(--primary);">
+                  </label>
+                `;
+              }).join('')}
+            </div>
+            
+            <button id="save-disappear-timer-btn" class="btn-primary" style="margin-top: 24px; width: 100%; padding: 16px; font-size: 1.05rem; border-radius: 14px;">
+              Save
+            </button>
+          </div>
+        ` : ''}
+
       </div>
     `;
   }
@@ -775,6 +1723,14 @@ function renderChatsTab(state) {
               </button>
             </div>
 
+            <!-- 1.5 New Public Post -->
+            <div class="speed-dial-item animate-up" style="animation-delay: 0.08s;" data-action="new-post">
+              <span class="speed-dial-label">New Public Post</span>
+              <button class="speed-dial-icon-btn" style="background: #E11D48;">
+                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path></svg>
+              </button>
+            </div>
+
             <!-- 2. New Call -->
             <div class="speed-dial-item animate-up" style="animation-delay: 0.1s;" data-action="new-call">
               <span class="speed-dial-label">New Voice / Video Call</span>
@@ -821,6 +1777,47 @@ function renderChatsTab(state) {
 
       <!-- Status Composer Bottom Sheet -->
       ${renderStatusComposer(state)}
+
+      <!-- Theme Picker Modal -->
+      ${renderThemePickerModal(state)}
+    </div>
+  `;
+}
+
+function renderThemePickerModal(state) {
+  if (!chatThemeModalOpen) return '';
+  const chat = state.chats.find(c => c.id === state.activeChatId);
+  const activeTheme = chat ? chat.theme : '';
+
+  const themes = [
+    { id: '', name: 'Classic Omni', colors: ['#F8FAFC', '#1E40AF'] },
+    { id: 'midnight', name: 'Midnight Blue', colors: ['#0F172A', '#3B82F6'] },
+    { id: 'sunset', name: 'Sunset Glow', colors: ['#FFF1F2', '#E11D48'] },
+    { id: 'forest', name: 'Forest Glass', colors: ['#F0FDF4', '#10B981'] },
+    { id: 'cyberpunk', name: 'Cyberpunk Neon', colors: ['#171717', '#D946EF'] }
+  ];
+
+  return `
+    <div class="theme-picker-overlay" id="theme-picker-overlay">
+      <div class="theme-picker-sheet">
+        <div style="display: flex; justify-content: space-between; align-items: center;">
+          <h3 style="font-family: var(--font-brand); font-size: 1.2rem; color: var(--text-main);">Select Theme</h3>
+          <button class="icon-btn" id="close-theme-picker-btn">
+            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+        </div>
+        <div class="theme-picker-grid">
+          ${themes.map(t => `
+            <div class="theme-picker-card ${activeTheme === t.id || (!activeTheme && !t.id) ? 'active' : ''}" data-theme-id="${t.id}">
+              <div class="theme-preview-colors">
+                <span style="background: ${t.colors[0]}"></span>
+                <span style="background: ${t.colors[1]}"></span>
+              </div>
+              <span style="font-size: 0.85rem; font-weight: 600; color: var(--text-main); text-align: center;">${t.name}</span>
+            </div>
+          `).join('')}
+        </div>
+      </div>
     </div>
   `;
 }
@@ -918,6 +1915,50 @@ function renderFabModal(state) {
             <button id="submit-create-stage" class="btn-primary" style="margin-top: 24px; background: linear-gradient(135deg, #EF4444 0%, #B91C1C 100%);">
               Go Live 🎙️
             </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+  // ── New Call Sheet ────────────────────────────────────────────
+  if (fabModalMode === 'new-call') {
+    return `
+      <div class="fab-modal-overlay" id="fab-modal-overlay">
+        <div class="fab-modal-sheet" id="fab-modal-sheet">
+          <div class="fab-modal-handle"></div>
+          <div class="fab-modal-header">
+            <div class="fab-modal-title-row">
+              <div class="fab-modal-icon-wrap" style="background: #EFF6FF;">
+                <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1E40AF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
+              </div>
+              <div>
+                <div class="fab-modal-title">New Audio Call</div>
+                <div class="fab-modal-subtitle">Select a contact to call securely</div>
+              </div>
+            </div>
+            <button class="fab-modal-close-btn" id="fab-modal-close">
+              <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+            </button>
+          </div>
+          <div class="fab-modal-body" style="padding: 10px 20px 20px; max-height: 400px; overflow-y: auto;">
+            <div style="display:flex; flex-direction:column; gap:8px;">
+              ${state.chats.filter(c => !c.isGroup).length === 0 ? `
+                <div style="font-size: 0.9rem; color: var(--text-muted); text-align: center; padding: 20px 0;">No contacts available.</div>
+              ` : state.chats.filter(c => !c.isGroup).map(c => `
+                <div class="call-contact-item" data-chat-id="${c.id}" style="display:flex; align-items:center; justify-content:space-between; background:var(--bg-main); padding: 12px; border-radius: 12px; cursor:pointer; transition: background 0.2s;">
+                  <div style="display:flex; align-items:center; gap:12px; flex:1; min-width:0;">
+                    <img src="${c.avatar}" style="width: 44px; height: 44px; border-radius: 50%; object-fit: cover; flex-shrink:0;">
+                    <div style="display:flex; flex-direction:column;">
+                      <span style="font-size: 0.95rem; font-weight: 600; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${c.name}</span>
+                      <span style="font-size: 0.8rem; color: var(--text-muted);">${c.phone}</span>
+                    </div>
+                  </div>
+                  <button class="icon-btn" style="color: #10B981; background: rgba(16, 185, 129, 0.1); padding: 8px; border-radius: 50%; pointer-events: none;">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
+                  </button>
+                </div>
+              `).join('')}
+            </div>
           </div>
         </div>
       </div>
@@ -1116,6 +2157,64 @@ function renderFabModal(state) {
     `;
   }
 
+  // Manage Space Members Modal
+  if (fabModalMode === 'manage-members') {
+    const space = state.spaces.find(s => s.id === activeSpaceDetailId);
+    if (!space) return '';
+    return `
+      <div class="fab-modal-overlay" id="fab-modal-overlay">
+        <div class="fab-modal-sheet" id="fab-modal-sheet">
+          <div class="fab-modal-header">
+            <h3 class="fab-modal-title">Manage Members</h3>
+            <button class="icon-btn" id="fab-modal-close">
+              <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#64748B" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+            </button>
+          </div>
+          
+          <div class="fab-modal-body" style="padding: 10px 20px 20px; max-height: 400px; overflow-y: auto;">
+            <!-- Pending Requests -->
+            <h4 style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 8px;">Pending Requests</h4>
+            <div style="display:flex; flex-direction:column; gap:8px; margin-bottom: 24px;">
+              ${space.memberList.filter(m => m.status === 'pending').length === 0 ? `
+                <div style="font-size: 0.8rem; color: var(--text-muted);">No pending requests.</div>
+              ` : space.memberList.filter(m => m.status === 'pending').map(m => `
+                <div style="display:flex; align-items:center; justify-content:space-between; background:var(--bg-main); padding: 8px 12px; border-radius: 8px;">
+                  <div style="display:flex; align-items:center; gap:10px; flex:1; min-width:0; padding-right:12px;">
+                    <img src="${m.avatar || DEFAULT_AVATAR}" style="width: 32px; height: 32px; border-radius: 50%; object-fit: cover; flex-shrink:0;">
+                    <span style="font-size: 0.9rem; font-weight: 600; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${m.name}</span>
+                  </div>
+                  <button class="btn-primary space-member-approve-btn" data-space-id="${space.id}" data-user-id="${m.userId}" style="padding: 4px 12px; font-size: 0.8rem; flex-shrink:0;">Approve</button>
+                </div>
+              `).join('')}
+            </div>
+
+            <!-- Approved Members -->
+            <h4 style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 8px;">Approved Members</h4>
+            <div style="display:flex; flex-direction:column; gap:8px;">
+              ${space.memberList.filter(m => m.status === 'approved' || m.status === 'admin').map(m => `
+                <div style="display:flex; align-items:center; justify-content:space-between; background:var(--bg-main); padding: 8px 12px; border-radius: 8px;">
+                  <div style="display:flex; align-items:center; gap:10px; flex:1; min-width:0; padding-right:12px;">
+                    <img src="${m.avatar || DEFAULT_AVATAR}" style="width: 32px; height: 32px; border-radius: 50%; object-fit: cover; flex-shrink:0;">
+                    <span style="font-size: 0.9rem; font-weight: 600; color: var(--text-main); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${m.name} ${m.status === 'admin' ? '<span style="font-size:0.75rem; color:var(--text-muted); font-weight:500;">(Admin)</span>' : ''}</span>
+                  </div>
+                  ${m.status !== 'admin' ? `
+                    <button class="icon-btn space-member-remove-btn" data-space-id="${space.id}" data-user-id="${m.userId}" style="color: #EF4444; padding: 4px; flex-shrink:0;" title="Remove Member">
+                      <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H5.5"></path><circle cx="8.5" cy="7" r="4"></circle><line x1="23" y1="11" x2="17" y2="11"></line></svg>
+                    </button>
+                  ` : ''}
+                </div>
+              `).join('')}
+            </div>
+          </div>
+          
+          <div class="fab-modal-footer">
+            <button class="fab-modal-cancel-btn" id="fab-modal-done" style="flex: 1; text-align: center;">Done</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   // New Space Post Sheet
   if (fabModalMode === 'new-space-post') {
     return `
@@ -1132,17 +2231,30 @@ function renderFabModal(state) {
 
           <!-- Body -->
           <div class="fab-modal-body">
-            <!-- Post Title/Content -->
             <div class="fab-modal-field-group">
+              <label class="fab-modal-label">Title *</label>
+              <div class="fab-modal-input-wrap">
+                <input type="text" class="fab-modal-input" id="space-post-title-input" placeholder="Give it a catchy title" value="${newSpacePostTitle}">
+              </div>
+            </div>
+            <!-- Post Content -->
+            <div class="fab-modal-field-group" style="margin-top: 12px;">
               <label class="fab-modal-label">Announcement Text *</label>
               <div class="fab-modal-input-wrap">
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#94A3B8" stroke-width="2" stroke-linecap="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
-                <textarea class="fab-modal-input" id="space-post-input"
+                <textarea class="fab-modal-input" id="space-post-content-input"
                           placeholder="What's happening in this community?"
-                          rows="3"
+                          rows="4"
                           style="resize: none; padding-top: 10px;"
-                          maxlength="150">${newSpacePostTitle}</textarea>
+                          maxlength="500">${newSpacePostContent}</textarea>
               </div>
+            </div>
+            <!-- Attachment -->
+            <div style="margin-top: 12px; display: flex; align-items: center; gap: 8px;">
+              <button class="icon-btn" id="space-post-attach-btn" title="Attach Image" style="color:var(--primary); background:var(--bg-card); padding:8px; border-radius:50%; border: 1px solid var(--border-light);">
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
+              </button>
+              <input type="file" id="space-post-image-input" accept="image/*" style="display:none;">
+              <span id="space-post-image-filename" style="font-size:0.8rem; color:var(--text-muted);">${newSpacePostImageBlob ? 'Image attached' : 'No image attached'}</span>
             </div>
           </div>
 
@@ -1151,7 +2263,7 @@ function renderFabModal(state) {
             <button class="fab-modal-cancel-btn" id="fab-modal-cancel">Cancel</button>
             <button class="btn-primary fab-modal-submit-btn" id="fab-create-post-submit"
                     style="background: var(--primary) !important; box-shadow: 0 4px 14px rgba(30,64,175,0.35) !important;"
-                    ${!newSpacePostTitle.trim() ? 'disabled' : ''}>
+                    ${!newSpacePostTitle.trim() || !newSpacePostContent.trim() ? 'disabled' : ''}>
               Post Announcement
             </button>
           </div>
@@ -1428,20 +2540,25 @@ function renderStatusViewer(state) {
       <!-- Caption -->
       ${item.caption ? `<div class="status-caption">${item.caption}</div>` : ''}
 
-      <!-- Status Action Bar (Reactions & Reshare) -->
-      <div class="status-action-bar">
+      <!-- Status Action Bar (Reactions & Reply) -->
+      <div class="status-action-bar" style="bottom: 20px;">
         ${!entry.isMe ? `
-          <div class="status-reaction-emojis">
-            <span class="status-reaction-emoji" data-emoji="❤️">❤️</span>
-            <span class="status-reaction-emoji" data-emoji="😂">😂</span>
-            <span class="status-reaction-emoji" data-emoji="😮">😮</span>
-            <span class="status-reaction-emoji" data-emoji="😢">😢</span>
-            <span class="status-reaction-emoji" data-emoji="🙏">🙏</span>
+          <div class="status-reply-bar" style="display:flex; align-items:center; gap: 12px; width: 100%; pointer-events: auto;">
+            <input type="text" class="status-reply-input" id="status-reply-input" placeholder="Reply to ${entry.name}..." style="flex:1; background: rgba(0,0,0,0.4); border: 1px solid rgba(255,255,255,0.2); border-radius: 24px; padding: 12px 20px; color: white; outline: none; backdrop-filter: blur(10px); font-size: 0.95rem; font-family: inherit;">
+            <button class="status-like-btn icon-btn" id="status-like-btn" title="Like Status" style="background: rgba(0,0,0,0.4); border: 1px solid rgba(255,255,255,0.2); border-radius: 50%; padding: 12px; display:flex; align-items:center; justify-content:center; backdrop-filter: blur(10px); cursor: pointer; transition: transform 0.2s, background 0.2s;">
+              <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="heart-icon" id="status-like-icon"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path></svg>
+            </button>
+            <button class="status-reshare-btn icon-btn" title="Reshare this status" style="background: rgba(0,0,0,0.4); border: 1px solid rgba(255,255,255,0.2); border-radius: 50%; padding: 12px; display:flex; align-items:center; justify-content:center; backdrop-filter: blur(10px); cursor: pointer; color: white;">
+              <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"></polyline><path d="M3 11V9a4 4 0 0 1 4-4h14"></path><polyline points="7 23 3 19 7 15"></polyline><path d="M21 13v2a4 4 0 0 1-4 4H3"></path></svg>
+            </button>
           </div>
-        ` : '<div></div>'}
-        <button class="status-reshare-btn" title="Reshare this status">
-          <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"></polyline><path d="M3 11V9a4 4 0 0 1 4-4h14"></path><polyline points="7 23 3 19 7 15"></polyline><path d="M21 13v2a4 4 0 0 1-4 4H3"></path></svg>
-        </button>
+        ` : `
+          <div style="display:flex; justify-content: flex-end; width: 100%;">
+            <button class="status-reshare-btn icon-btn" title="Reshare this status" style="background: rgba(0,0,0,0.4); border: 1px solid rgba(255,255,255,0.2); border-radius: 50%; padding: 12px; display:flex; align-items:center; justify-content:center; backdrop-filter: blur(10px); cursor: pointer; color: white;">
+              <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"></polyline><path d="M3 11V9a4 4 0 0 1 4-4h14"></path><polyline points="7 23 3 19 7 15"></polyline><path d="M21 13v2a4 4 0 0 1-4 4H3"></path></svg>
+            </button>
+          </div>
+        `}
       </div>
 
       <!-- Slide counter -->
@@ -1572,6 +2689,13 @@ function renderStatusComposer(state) {
 
     return `
       <div class="status-text-composer-overlay" id="status-composer-overlay">
+        <div class="status-expiration-picker" style="position: absolute; top: 20px; right: 20px; z-index: 50;">
+          <select id="status-expiration-select" style="background: rgba(0,0,0,0.5); color: white; border: 1px solid rgba(255,255,255,0.3); border-radius: 20px; padding: 6px 12px; backdrop-filter: blur(10px); outline: none; font-size: 0.85rem; cursor: pointer; text-align: center;">
+            <option value="1" ${state.statusExpirationHours == 1 ? 'selected' : ''} style="color: black;">1 Hour</option>
+            <option value="12" ${state.statusExpirationHours == 12 ? 'selected' : ''} style="color: black;">12 Hours</option>
+            <option value="24" ${state.statusExpirationHours == 24 ? 'selected' : ''} style="color: black;">24 Hours</option>
+          </select>
+        </div>
         <!-- Live preview card -->
         <div class="status-text-preview" style="background: ${statusTextBg}" id="status-text-preview">
           <p class="status-text-preview-text" id="status-preview-text">${statusTextInput || 'Type something...'}</p>
@@ -1611,6 +2735,13 @@ function renderStatusComposer(state) {
   if (state.statusComposerMode === 'image_preview') {
     return `
       <div class="status-text-composer-overlay" id="status-composer-overlay">
+        <div class="status-expiration-picker" style="position: absolute; top: 20px; right: 20px; z-index: 50;">
+          <select id="status-expiration-select" style="background: rgba(0,0,0,0.5); color: white; border: 1px solid rgba(255,255,255,0.3); border-radius: 20px; padding: 6px 12px; backdrop-filter: blur(10px); outline: none; font-size: 0.85rem; cursor: pointer; text-align: center;">
+            <option value="1" ${state.statusExpirationHours == 1 ? 'selected' : ''} style="color: black;">1 Hour</option>
+            <option value="12" ${state.statusExpirationHours == 12 ? 'selected' : ''} style="color: black;">12 Hours</option>
+            <option value="24" ${state.statusExpirationHours == 24 ? 'selected' : ''} style="color: black;">24 Hours</option>
+          </select>
+        </div>
         <!-- Live preview image with caption overlay -->
         <div class="status-image-preview-wrapper" id="status-image-preview-container">
           <img src="${statusImagePreviewUrl}" class="status-image-preview-img" alt="Preview">
@@ -1669,7 +2800,7 @@ function renderStatusComposer(state) {
     } else if (statusVoiceRecordingState === 'finished') {
       recordingStatusHTML = `
         <div class="status-voice-preview-container">
-          <audio id="status-voice-audio-preview" src="${statusVoiceAudioUrl}" controls style="width: 240px; margin-bottom: 12px;"></audio>
+          <audio id="status-voice-audio-preview" src="${statusVoiceAudioUrl}" controls style="position: relative; z-index: 10; pointer-events: auto; width: 240px; margin-bottom: 12px;"></audio>
           <button class="btn-secondary" id="status-voice-retake-btn" style="border-radius: 20px; font-size: 0.85rem; padding: 6px 14px; background: rgba(255,255,255,0.2); border: 1.5px solid white; color: white; cursor: pointer;">
             Record Again
           </button>
@@ -1679,6 +2810,13 @@ function renderStatusComposer(state) {
 
     return `
       <div class="status-text-composer-overlay" id="status-composer-overlay">
+        <div class="status-expiration-picker" style="position: absolute; top: 20px; right: 20px; z-index: 50;">
+          <select id="status-expiration-select" style="background: rgba(0,0,0,0.5); color: white; border: 1px solid rgba(255,255,255,0.3); border-radius: 20px; padding: 6px 12px; backdrop-filter: blur(10px); outline: none; font-size: 0.85rem; cursor: pointer; text-align: center;">
+            <option value="1" ${state.statusExpirationHours == 1 ? 'selected' : ''} style="color: black;">1 Hour</option>
+            <option value="12" ${state.statusExpirationHours == 12 ? 'selected' : ''} style="color: black;">12 Hours</option>
+            <option value="24" ${state.statusExpirationHours == 24 ? 'selected' : ''} style="color: black;">24 Hours</option>
+          </select>
+        </div>
         <!-- Voice recording area -->
         <div class="status-text-preview" style="background: linear-gradient(135deg, #F43F5E, #FB7185); display: flex; flex-direction: column; align-items: center; justify-content: center; position: relative;" id="status-voice-preview-container-box">
           ${recordingStatusHTML}
@@ -1812,6 +2950,8 @@ function renderSpacesTab(state) {
     const space = state.spaces.find(s => s.id === activeSpaceDetailId);
     if (!space) return '';
     
+    // The comments overlay is now a bottom sheet at the end of this render method.
+
     return `
       <div class="chat-detail-overlay">
         <!-- Space detail header with community themed banner color -->
@@ -1821,19 +2961,41 @@ function renderSpacesTab(state) {
           </button>
           
           <div style="position: absolute; top: 12px; right: 12px; display: flex; gap: 8px;">
-            <button class="icon-btn" id="space-edit-btn" data-space-id="${space.id}" style="background: rgba(0,0,0,0.25); color: white; padding: 6px; border-radius: 50%;" title="Edit Space">
-              <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
-            </button>
-            <button class="icon-btn" id="space-delete-btn" data-space-id="${space.id}" style="background: rgba(220,38,38,0.7); color: white; padding: 6px; border-radius: 50%;" title="Delete Space">
-              <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
-            </button>
+            ${(() => {
+              if (AppState.clientId === space.adminId || space.myStatus === 'approved' || space.myStatus === 'admin') {
+                return space.chatId ? `
+                  <button class="btn-primary" id="space-join-chat-btn" data-space-id="${space.id}" style="background: rgba(255,255,255,0.2); color: white; padding: 6px 14px; font-size: 0.8rem; box-shadow: none;">
+                    Join Space Chat
+                  </button>
+                ` : '';
+              } else if (space.myStatus === 'pending') {
+                return `
+                  <button class="btn-primary" disabled style="background: rgba(255,255,255,0.2); color: white; padding: 6px 14px; font-size: 0.8rem; box-shadow: none; opacity: 0.7;">
+                    Request Pending...
+                  </button>
+                `;
+              } else {
+                return `
+                  <button class="btn-primary" id="space-request-join-btn" data-space-id="${space.id}" style="background: white; color: var(--primary); padding: 6px 14px; font-size: 0.8rem; box-shadow: none; font-weight: 700;">
+                    Request to Join
+                  </button>
+                `;
+              }
+            })()}
+            ${AppState.clientId === space.adminId ? `
+              <button class="icon-btn" id="space-admin-menu-btn" data-space-id="${space.id}" style="background: rgba(0,0,0,0.25); color: white; padding: 6px; border-radius: 50%;" title="Space Settings">
+                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+              </button>
+            ` : ''}
           </div>
           
           <h2 style="font-family: var(--font-brand); font-size: 1.6rem; margin-top: 10px; font-weight: 800;">${space.name}</h2>
-          <p style="font-size: 0.8rem; opacity: 0.9; margin-top: 4px; font-weight:500;">${space.members}</p>
+          <p style="font-size: 0.8rem; opacity: 0.9; margin-top: 4px; font-weight:500;">
+            ${space.memberList ? space.memberList.filter(m => m.status === 'approved' || m.status === 'admin').length + ' members' : space.members}
+          </p>
         </div>
         
-        <div class="messages-body" style="background: white; padding: 20px;">
+        <div class="messages-body" style="background: var(--bg-card); padding: 20px;">
           <h3 style="font-family: var(--font-brand); font-size: 1rem; color: var(--text-main); margin-bottom: 8px;">About Community</h3>
           <p style="font-size: 0.88rem; color: var(--text-muted); line-height: 1.5; margin-bottom: 24px;">
             ${space.tagline} Connect, share listings, explore local resources, and discover updates.
@@ -1842,24 +3004,83 @@ function renderSpacesTab(state) {
           <h3 style="font-family: var(--font-brand); font-size: 1rem; color: var(--text-main); margin-bottom: 12px; display:flex; align-items:center; gap:6px;">
             📌 Pinned Announcements
           </h3>
-          <div style="display:flex; flex-direction:column; gap:12px;">
-            ${space.pinnedPosts.map(post => `
-              <div style="padding: 14px; border: 1.5px solid var(--border-light); border-radius:14px; background: var(--bg-app); cursor:pointer;">
-                <div style="font-size: 0.85rem; font-weight: 700; color: var(--text-main); margin-bottom:4px;">${post.title}</div>
-                <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.72rem; color: var(--text-muted);">
-                  <span>By ${post.author}</span>
-                  <span>${post.date}</span>
+          <div style="display:flex; flex-direction:column; gap:16px;">
+            ${(space.posts || []).map(post => `
+              <div class="post-card" data-post-id="${post.id}" style="padding: 16px; border: 1px solid var(--border-light); border-radius:16px; background: var(--bg-card);">
+                <div class="space-post-clickable" data-post-id="${post.id}" style="cursor:pointer;">
+                  <div class="post-header">
+                    <div class="post-author-group">
+                      <img src="${post.authorAvatar || DEFAULT_AVATAR}" class="author-avatar">
+                      <div class="author-names">
+                        <span class="author-display">${post.author}</span>
+                        <span class="author-handle">${post.date}</span>
+                      </div>
+                    </div>
+                    ${state.clientId === space.adminId ? `
+                      <button class="icon-btn delete-space-post-btn" data-post-id="${post.id}" style="color: #EF4444; padding: 6px; position: relative; z-index: 2;">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+                      </button>
+                    ` : ''}
+                  </div>
+                  <div>
+                    <div style="font-size: 1rem; font-weight: 700; color: var(--text-main); margin-bottom: 6px;">${post.title}</div>
+                    <div style="font-size: 0.88rem; color: var(--text-muted); line-height: 1.4; margin-bottom: 12px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;">${post.content}</div>
+                    ${post.mediaImages && post.mediaImages.length > 0 ? `
+                      <div class="post-media-grid" style="grid-template-columns: ${post.mediaImages.length > 1 ? '1fr 1fr' : '1fr'}; gap: 8px; margin-bottom: 12px;">
+                        ${post.mediaImages.map(img => `<img src="${img}" class="post-media-img" alt="Attachment">`).join('')}
+                      </div>
+                    ` : ''}
+                  </div>
+                </div>
+                <div style="border-top: 1px solid var(--border-light); padding-top: 12px; display: flex; gap: 16px;">
+                  <button class="post-stat-btn space-like-btn ${post.liked ? 'liked' : ''}" data-post-id="${post.id}" data-space-id="${space.id}">
+                    ${SVG.Heart(post.liked ? '#EF4444' : '#64748B')}
+                    <span style="color: ${post.liked ? '#EF4444' : 'inherit'}">${post.liked ? 'Liked' : 'Like'}</span>
+                  </button>
+                  <button class="post-stat-btn space-comment-btn" data-post-id="${post.id}" data-space-id="${space.id}">
+                    ${SVG.Comment('#64748B')}
+                    <span>${post.comments ? post.comments.length : 0} Comments</span>
+                  </button>
                 </div>
               </div>
             `).join('')}
           </div>
           
-          <button id="btn-post-forum" data-space-id="${space.id}" class="btn-primary" style="margin-top: 30px; background: ${space.bannerColor}; box-shadow:none;">
-            Post to Forum
-          </button>
+          ${(AppState.clientId === space.adminId || space.myStatus === 'approved' || space.myStatus === 'admin') ? `
+            <button id="btn-post-forum" data-space-id="${space.id}" class="btn-primary" style="margin-top: 30px; background: ${space.bannerColor}; box-shadow:none;">
+              Post Announcement
+            </button>
+          ` : ''}
+        </div>
+
+        <!-- Space Admin Action Sheet -->
+        <div id="space-admin-overlay" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:998; backdrop-filter:blur(2px); transition: opacity 0.3s;"></div>
+        <div id="space-admin-sheet" style="position:fixed; bottom:0; left:0; width:100%; background:var(--bg-card); border-radius:20px 20px 0 0; padding-bottom:env(safe-area-inset-bottom); transform:translateY(100%); transition:transform 0.3s cubic-bezier(0.4, 0, 0.2, 1); z-index:999; display:flex; flex-direction:column; box-shadow: 0 -4px 20px rgba(0,0,0,0.1);">
+          <div style="padding:16px; text-align:center; border-bottom:1px solid var(--border-light);">
+            <div style="width:40px; height:4px; background:var(--border-light); border-radius:2px; margin:0 auto 12px auto;"></div>
+            <h3 style="margin:0; font-family:var(--font-brand); font-size:1.1rem; color:var(--text-main);">Space Settings</h3>
+          </div>
+          <div style="display:flex; flex-direction:column; padding:8px 16px;">
+            <button id="sheet-manage-members-btn" data-space-id="${space.id}" style="display:flex; align-items:center; gap:12px; padding:16px; background:none; border:none; width:100%; text-align:left; font-size:1rem; color:var(--text-main); font-weight: 500; cursor: pointer;">
+              <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="color:var(--primary);"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+              <span>Manage Members</span>
+            </button>
+            <button id="sheet-edit-space-btn" data-space-id="${space.id}" style="display:flex; align-items:center; gap:12px; padding:16px; background:none; border:none; width:100%; text-align:left; font-size:1rem; color:var(--text-main); font-weight: 500; cursor: pointer;">
+              <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="color:var(--text-main);"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
+              <span>Edit Space</span>
+            </button>
+            <button id="sheet-delete-space-btn" data-space-id="${space.id}" style="display:flex; align-items:center; gap:12px; padding:16px; background:none; border:none; width:100%; text-align:left; font-size:1rem; color:#EF4444; font-weight: 500; cursor: pointer;">
+              <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="color:#EF4444;"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2 2v2"></path></svg>
+              <span style="color:#EF4444;">Delete Space</span>
+            </button>
+            <button id="sheet-space-cancel-btn" style="margin-top:8px; margin-bottom:16px; padding:16px; background:var(--bg-main); border:none; border-radius:12px; font-size:1rem; font-weight:600; color:var(--text-main); cursor: pointer; width: 100%;">Cancel</button>
+          </div>
         </div>
       </div>
-    `;
+      ${renderSpaceCommentsSheet(state, space)}
+      ${renderSpacePostPreviewModal(state)}
+    </div>
+  `;
   }
   
   // Default Communities categories grid and feed list
@@ -1884,11 +3105,11 @@ function renderSpacesTab(state) {
         </button>
       </div>
       
-      <div class="live-stages-section" style="margin-bottom: 20px;">
-        <h3 style="font-family: var(--font-brand); font-size: 1rem; color: var(--text-main); margin-bottom: 12px; display:flex; align-items:center; gap:6px;">
+      <div class="live-stages-section" style="margin-bottom: 20px; padding-top: 16px;">
+        <h3 style="font-family: var(--font-brand); font-size: 1rem; color: var(--text-main); margin-bottom: 12px; padding: 0 20px; display:flex; align-items:center; gap:6px;">
           🎙️ Live Audio Stages
         </h3>
-        <div class="live-stages-slider" style="display: flex; gap: 12px; overflow-x: auto; padding-bottom: 10px; scrollbar-width: none;">
+        <div class="live-stages-slider" style="display: flex; gap: 12px; overflow-x: auto; padding: 0 20px 10px 20px; scrollbar-width: none;">
           <div class="live-stage-create-card" id="btn-create-stage" style="min-width: 140px; border: 2px dashed var(--border-light); border-radius: 16px; display:flex; flex-direction:column; align-items:center; justify-content:center; cursor:pointer; padding: 20px; color: var(--text-muted); transition: all 0.2s;">
             <div style="width:40px;height:40px;border-radius:50%;background:rgba(100,116,139,0.1);display:flex;align-items:center;justify-content:center;margin-bottom:8px; color:var(--text-main);">
               <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
@@ -2032,34 +3253,35 @@ function renderDiscoverTab(state) {
 
       <!-- Public posts cards vertical feed -->
       <div class="discover-feed">
-        <!-- Modern Post Composer Card -->
-        <div class="post-card discover-composer-card" style="padding: 14px; border: 1.5px solid var(--border-light); margin-bottom: 4px;">
-          <div style="display:flex; gap:10px; align-items:flex-start;">
-            <div class="setup-avatar-preview" style="width: 36px; height: 36px; font-size: 0.85rem; flex-shrink:0;">
-              <img src="${state.user.privateProfile.avatar}" alt="Avatar">
+      <!-- Modern Post Composer Card -->
+      <div style="padding: 0 20px; margin-bottom: 16px;">
+        <div class="post-card discover-composer-card" style="padding: 16px 20px; background: var(--bg-card); border-radius: 24px; box-shadow: 0 4px 24px rgba(0,0,0,0.04); border: 1px solid var(--glass-border); transition: all 0.3s ease;">
+          <div style="display:flex; gap:16px; align-items:flex-start;">
+            <div class="setup-avatar-preview" style="width: 44px; height: 44px; flex-shrink:0; border-radius: 50%; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,0.1);">
+              <img src="${state.user.privateProfile.avatar}" alt="Avatar" style="width: 100%; height: 100%; object-fit: cover;">
             </div>
-            <div style="flex:1; min-width:0;">
+            <div style="flex:1; min-width:0; display:flex; flex-direction:column;">
               <textarea id="discover-post-content" 
-                        placeholder="What's happening in public space?" 
+                        placeholder="What's happening?" 
                         rows="2" 
-                        style="width:100%; border:none; outline:none; resize:none; font-family:var(--font-ui); font-size:0.88rem; background:transparent; padding:4px 0; color:var(--text-main); margin-bottom:8px; border-bottom: 1px solid var(--border-light);"
+                        style="width:100%; border:none; outline:none; resize:none; font-family:var(--font-ui); font-size:1.05rem; line-height: 1.5; background:transparent; padding: 8px 0 12px 0; color:var(--text-main); margin-bottom:8px;"
                         maxlength="280"></textarea>
               
-              <div style="display:flex; justify-content:space-between; align-items:center;">
+              <div style="display:flex; justify-content:space-between; align-items:center; border-top: 1px solid var(--border-light); padding-top: 12px;">
                 <!-- Attachment selections -->
                 <div style="position:relative; display:flex; align-items:center; gap: 8px;">
                   <!-- Plus Button (Toggle) -->
-                  <button class="icon-btn" id="discover-attach-plus-btn" title="Add Attachment" style="color:white; background:var(--primary); padding:8px; border-radius:50%; z-index:12;">
-                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                  <button class="icon-btn" id="discover-attach-plus-btn" title="Add Attachment" style="color:var(--primary); background:rgba(30, 64, 175, 0.1); padding:8px; border-radius:50%; z-index:12; transition: all 0.2s;">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
                   </button>
                   
                   <!-- Expanded Options (Hidden initially) -->
-                  <div id="discover-attach-options" style="display:none; position:absolute; left:44px; top:0; z-index:10; align-items:center; gap:8px; background:var(--bg-card); padding:4px 8px; border-radius:100px; border:1px solid var(--border-light); box-shadow: 0 4px 12px rgba(0,0,0,0.1);">
-                    <button class="icon-btn discover-attach-opt" id="discover-attach-btn" title="Image" style="color:var(--primary); padding:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg></button>
-                    <button class="icon-btn discover-attach-opt" id="discover-attach-video-btn" title="Video" style="color:#059669; padding:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="23 7 16 12 23 17 23 7"></polygon><rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect></svg></button>
-                    <button class="icon-btn discover-attach-opt" id="discover-attach-music-btn" title="Audio" style="color:#D97706; padding:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg></button>
-                    <button class="icon-btn discover-attach-opt" id="discover-attach-doc-btn" title="Document" style="color:#4F46E5; padding:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg></button>
-                    <button class="icon-btn discover-attach-opt" id="discover-attach-poll-btn" title="Poll" style="color:#E11D48; padding:6px;"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg></button>
+                  <div id="discover-attach-options" style="display:none; position:absolute; left:48px; top:-4px; z-index:10; align-items:center; gap:4px; background:var(--bg-card); padding:4px 8px; border-radius:100px; border:1px solid var(--border-light); box-shadow: 0 4px 16px rgba(0,0,0,0.12);">
+                    <button class="icon-btn discover-attach-opt" id="discover-attach-btn" title="Image" style="color:var(--primary); padding:8px;"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg></button>
+                    <button class="icon-btn discover-attach-opt" id="discover-attach-video-btn" title="Video" style="color:#059669; padding:8px;"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="23 7 16 12 23 17 23 7"></polygon><rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect></svg></button>
+                    <button class="icon-btn discover-attach-opt" id="discover-attach-music-btn" title="Audio" style="color:#D97706; padding:8px;"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg></button>
+                    <button class="icon-btn discover-attach-opt" id="discover-attach-doc-btn" title="Document" style="color:#4F46E5; padding:8px;"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg></button>
+                    <button class="icon-btn discover-attach-opt" id="discover-attach-poll-btn" title="Poll" style="color:#E11D48; padding:8px;"><svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg></button>
                   </div>
 
                   <input type="file" id="discover-image-input" accept="image/*" style="display:none;">
@@ -2067,16 +3289,17 @@ function renderDiscoverTab(state) {
                   <input type="file" id="discover-music-input" accept="audio/*" style="display:none;">
                   <input type="file" id="discover-doc-input" accept=".pdf,.doc,.docx" style="display:none;">
                   
-                  <span id="discover-image-filename" style="font-size:0.75rem; color:var(--text-muted); margin-left:4px; max-width: 80px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: middle;"></span>
+                  <span id="discover-image-filename" style="font-size:0.8rem; font-weight:500; color:var(--primary); margin-left:8px; max-width: 100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: middle;"></span>
                 </div>
                 
-                <button class="btn-primary" id="discover-post-submit-btn" style="width:auto; padding:8px 18px; font-size:0.8rem; border-radius:100px; box-shadow:none;">
-                  Post Feed
+                <button class="btn-primary" id="discover-post-submit-btn" style="width:auto; padding:8px 24px; font-size:0.9rem; font-weight: 700; border-radius:100px; box-shadow: 0 4px 14px rgba(30,64,175,0.25); transition: transform 0.2s, box-shadow 0.2s;">
+                  Post
                 </button>
               </div>
             </div>
           </div>
         </div>
+      </div>
 
         ${displayPosts.length === 0 ? `
           <div style="padding: 40px 20px; text-align: center; color: var(--text-muted); font-size: 0.9rem;">
@@ -2129,54 +3352,57 @@ function renderDiscoverTab(state) {
             </div>
             
             <!-- Short-form Text post content -->
-            <div class="post-content">${post.content}</div>
-            
-            <!-- Grid images attachments (Matches Solar/Wind renewable card) -->
-            ${post.mediaImages ? `
-              <div class="post-media-grid" style="grid-template-columns: ${post.mediaImages.length > 1 ? '1fr 1fr' : '1fr'}; gap: 8px;">
-                ${post.mediaImages.map(img => {
-                  if (img.startsWith('[VIDEO]')) {
-                    return `<video src="${img.replace('[VIDEO]', '')}" class="post-media-video discover-media-item" controls style="width:100%; border-radius:12px; background:#000;"></video>`;
-                  }
-                  if (img.startsWith('[MUSIC]')) {
-                    return `<div style="background:var(--bg-card); padding:12px; border-radius:12px; border:1px solid var(--border-light); display:flex; align-items:center; gap:12px; margin-top:8px;">
-                      <div style="background:#FEF3C7; color:#D97706; padding:8px; border-radius:50%;"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg></div>
-                      <audio src="${img.replace('[MUSIC]', '')}" controls style="width:100%; height:32px;"></audio>
-                    </div>`;
-                  }
-                  if (img.startsWith('[DOC]')) {
-                    return `<div class="discover-doc-card" style="background:var(--bg-card); padding:12px; border-radius:12px; border:1px solid var(--border-light); display:flex; align-items:center; gap:12px; margin-top:8px;">
-                      <div style="background:#E0E7FF; color:#4F46E5; padding:8px; border-radius:8px;"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg></div>
-                      <div style="flex:1;">
-                        <div style="font-weight:600; font-size:0.9rem; color:var(--text-main);">Document Attached</div>
-                        <a href="${img.replace('[DOC]', '')}" target="_blank" style="font-size:0.8rem; color:var(--primary); text-decoration:none;">View / Download</a>
-                      </div>
-                    </div>`;
-                  }
-                  if (img.startsWith('[POLL]')) {
-                    return `<div class="discover-poll-card" style="margin-top:12px; border:1px solid var(--border-light); border-radius:12px; padding:16px;">
-                      <div class="poll-option" style="position:relative; padding:10px 14px; margin-bottom:8px; background:var(--bg-main); border:1px solid var(--border-light); border-radius:8px; overflow:hidden; cursor:pointer;">
-                        <span style="position:relative; z-index:1; font-weight:500; font-size:0.85rem; color:var(--text-main);">JavaScript</span>
-                        <div class="poll-bar" style="position:absolute; top:0; left:0; height:100%; width:70%; background:#DBEAFE; z-index:0;"></div>
-                        <span style="position:absolute; right:14px; top:10px; z-index:1; font-size:0.8rem; color:var(--primary); font-weight:600;">70%</span>
-                      </div>
-                      <div class="poll-option" style="position:relative; padding:10px 14px; margin-bottom:8px; background:var(--bg-main); border:1px solid var(--border-light); border-radius:8px; overflow:hidden; cursor:pointer;">
-                        <span style="position:relative; z-index:1; font-weight:500; font-size:0.85rem; color:var(--text-main);">Python</span>
-                        <div class="poll-bar" style="position:absolute; top:0; left:0; height:100%; width:20%; background:#F3F4F6; z-index:0;"></div>
-                        <span style="position:absolute; right:14px; top:10px; z-index:1; font-size:0.8rem; color:var(--text-muted);">20%</span>
-                      </div>
-                      <div class="poll-option" style="position:relative; padding:10px 14px; margin-bottom:8px; background:var(--bg-main); border:1px solid var(--border-light); border-radius:8px; overflow:hidden; cursor:pointer;">
-                        <span style="position:relative; z-index:1; font-weight:500; font-size:0.85rem; color:var(--text-main);">Rust</span>
-                        <div class="poll-bar" style="position:absolute; top:0; left:0; height:100%; width:10%; background:#F3F4F6; z-index:0;"></div>
-                        <span style="position:absolute; right:14px; top:10px; z-index:1; font-size:0.8rem; color:var(--text-muted);">10%</span>
-                      </div>
-                      <div style="font-size:0.75rem; color:var(--text-muted); margin-top:8px;">42 votes • Final results</div>
-                    </div>`;
-                  }
-                  return `<img src="${img}" class="post-media-img discover-media-item" data-src="${img}" data-type="image" alt="Attachment" style="cursor:pointer;">`;
-                }).join('')}
-              </div>
-            ` : ''}
+            <div class="discover-post-clickable" data-post-id="${post.id}" style="cursor: pointer;">
+              <div class="post-content">${post.content}</div>
+              
+              <!-- Grid images attachments (Matches Solar/Wind renewable card) -->
+              ${post.mediaImages ? `
+                <div class="post-media-grid" style="grid-template-columns: ${post.mediaImages.length > 1 ? '1fr 1fr' : '1fr'}; gap: 8px;">
+                  ${post.mediaImages.map(img => {
+                    if (img.startsWith('[VIDEO]')) {
+                      return `<video src="${img.replace('[VIDEO]', '')}" class="post-media-video discover-media-item" controls style="width:100%; border-radius:12px; background:#000;"></video>`;
+                    }
+                    if (img.startsWith('[MUSIC]')) {
+                      return `<div style="background:var(--bg-card); padding:12px; border-radius:12px; border:1px solid var(--border-light); display:flex; align-items:center; gap:12px; margin-top:8px;">
+                        <div style="background:#FEF3C7; color:#D97706; padding:8px; border-radius:50%;"><svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg></div>
+                        <audio src="${img.replace('[MUSIC]', '')}" controls style="width:100%; height:32px;"></audio>
+                      </div>`;
+                    }
+                    if (img.startsWith('[DOC]')) {
+                      return `<div class="discover-doc-card" style="background:var(--bg-card); padding:12px; border-radius:12px; border:1px solid var(--border-light); display:flex; align-items:center; gap:12px; margin-top:8px;">
+                        <div style="background:#E0E7FF; color:#4F46E5; padding:8px; border-radius:8px;"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg></div>
+                        <div style="flex:1;">
+                          <div style="font-weight:600; font-size:0.9rem; color:var(--text-main);">Document Attached</div>
+                          <a href="${img.replace('[DOC]', '')}" target="_blank" style="font-size:0.8rem; color:var(--primary); text-decoration:none;">View / Download</a>
+                        </div>
+                      </div>`;
+                    }
+                    if (img.startsWith('[POLL]')) {
+                      return `<div class="discover-poll-card" style="margin-top:12px; border:1px solid var(--border-light); border-radius:12px; padding:16px;">
+                        <div class="poll-option" style="position:relative; padding:10px 14px; margin-bottom:8px; background:var(--bg-main); border:1px solid var(--border-light); border-radius:8px; overflow:hidden; cursor:pointer;">
+                          <span style="position:relative; z-index:1; font-weight:500; font-size:0.85rem; color:var(--text-main);">JavaScript</span>
+                          <div class="poll-bar" style="position:absolute; top:0; left:0; height:100%; width:70%; background:#DBEAFE; z-index:0;"></div>
+                          <span style="position:absolute; right:14px; top:10px; z-index:1; font-size:0.8rem; color:var(--primary); font-weight:600;">70%</span>
+                        </div>
+                        <div class="poll-option" style="position:relative; padding:10px 14px; margin-bottom:8px; background:var(--bg-main); border:1px solid var(--border-light); border-radius:8px; overflow:hidden; cursor:pointer;">
+                          <span style="position:relative; z-index:1; font-weight:500; font-size:0.85rem; color:var(--text-main);">Python</span>
+                          <div class="poll-bar" style="position:absolute; top:0; left:0; height:100%; width:20%; background:#F3F4F6; z-index:0;"></div>
+                          <span style="position:absolute; right:14px; top:10px; z-index:1; font-size:0.8rem; color:var(--text-muted);">20%</span>
+                        </div>
+                        <div class="poll-option" style="position:relative; padding:10px 14px; margin-bottom:8px; background:var(--bg-main); border:1px solid var(--border-light); border-radius:8px; overflow:hidden; cursor:pointer;">
+                          <span style="position:relative; z-index:1; font-weight:500; font-size:0.85rem; color:var(--text-main);">Rust</span>
+                          <div class="poll-bar" style="position:absolute; top:0; left:0; height:100%; width:10%; background:#F3F4F6; z-index:0;"></div>
+                          <span style="position:absolute; right:14px; top:10px; z-index:1; font-size:0.8rem; color:var(--text-muted);">10%</span>
+                        </div>
+                        <div style="font-size:0.75rem; color:var(--text-muted); margin-top:8px;">42 votes • Final results</div>
+                      </div>`;
+                    }
+                    // For standard images, we remove discover-media-item so it doesn't trigger the image-only preview when clicked
+                    return `<img src="${img}" class="post-media-img" data-src="${img}" data-type="image" alt="Attachment" style="pointer-events: none;">`;
+                  }).join('')}
+                </div>
+              ` : ''}
+            </div>
             
             <!-- Cards Footer buttons -->
             <div class="post-actions">
@@ -2185,7 +3411,7 @@ function renderDiscoverTab(state) {
                 <span>${post.likes}</span>
               </button>
               
-              <button class="post-stat-btn">
+              <button class="post-stat-btn comment-btn" data-post-id="${post.id}">
                 ${SVG.Comment('#64748B')}
                 <span>${post.comments}</span>
               </button>
@@ -2211,6 +3437,7 @@ function renderDiscoverTab(state) {
       ${renderShareSheet(state)}
       ${renderCommentsSheet(state)}
       ${renderMediaPreview(state)}
+      ${renderDiscoverPostPreviewModal(state)}
 
       <!-- Post Actions Bottom Sheet Overlay -->
       <div class="share-bottom-sheet-overlay" id="post-action-sheet-overlay" style="display:none; z-index:10005; background:rgba(0,0,0,0.5); position:fixed; top:0; left:0; right:0; bottom:0; justify-content:center; align-items:flex-end;">
@@ -2226,6 +3453,179 @@ function renderDiscoverTab(state) {
               Delete Post
             </button>
             <button id="action-sheet-cancel-btn" style="width:100%; padding:16px; background:transparent; border:none; font-family:var(--font-ui); font-size:1.05rem; color:var(--text-muted); font-weight:600; cursor:pointer;">Cancel</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderSpacePostPreviewModal(state) {
+  if (!state.activeSpacePostPreviewId) return '';
+  const { spaceId, postId } = state.activeSpacePostPreviewId;
+  const space = state.spaces.find(s => s.id === spaceId);
+  if (!space) return '';
+  const post = space.posts.find(p => String(p.id) === String(postId));
+  if (!post) return '';
+
+  return `
+    <div class="fab-modal-overlay active" id="space-post-preview-overlay" style="z-index: 10000; display: flex; flex-direction: column; background: var(--bg-main);">
+      <!-- Header -->
+      <div style="padding: 16px 20px; border-bottom: 1px solid var(--border-light); display: flex; justify-content: space-between; align-items: center; background: var(--bg-card); z-index: 10;">
+        <h2 style="margin: 0; font-size: 1.1rem; font-weight: 600; color: var(--text-main);">Announcement Preview</h2>
+        <button class="icon-btn" id="close-space-post-preview-btn">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+
+      <!-- Preview Area -->
+      <div style="flex: 1; overflow-y: auto; padding: 20px;">
+        <div style="max-width: 600px; margin: 0 auto; background: var(--bg-card); padding: 20px; border-radius: 16px; box-shadow: 0 2px 10px rgba(0,0,0,0.05);">
+          <div class="post-header" style="margin-bottom: 16px;">
+            <div class="post-author-group">
+              <img src="${post.authorAvatar || DEFAULT_AVATAR}" class="author-avatar" style="width: 48px; height: 48px;">
+              <div class="author-names">
+                <span class="author-display" style="font-size: 1.1rem;">${post.author}</span>
+                <span class="author-handle" style="font-size: 0.9rem;">${post.date}</span>
+              </div>
+            </div>
+          </div>
+          
+          <div style="font-size: 1.25rem; font-weight: 700; color: var(--text-main); margin-bottom: 12px;">${post.title}</div>
+          <div style="font-size: 1rem; color: var(--text-muted); line-height: 1.6; margin-bottom: 20px; white-space: pre-wrap;">${post.content}</div>
+          
+          ${post.mediaImages && post.mediaImages.length > 0 ? `
+            <div style="display: flex; flex-direction: column; gap: 12px; margin-bottom: 20px;">
+              ${post.mediaImages.map(img => `<img src="${img}" style="width: 100%; border-radius: 12px; object-fit: contain; max-height: 60vh; background: #000;" alt="Attachment">`).join('')}
+            </div>
+          ` : ''}
+
+          <div style="border-top: 1px solid var(--border-light); padding-top: 16px; display: flex; gap: 16px;">
+            <button class="post-stat-btn space-like-btn ${post.liked ? 'liked' : ''}" data-post-id="${post.id}" data-space-id="${space.id}">
+              ${SVG.Heart(post.liked ? '#EF4444' : '#64748B')}
+              <span style="color: ${post.liked ? '#EF4444' : 'inherit'}">${post.liked ? 'Liked' : 'Like'}</span>
+            </button>
+            <button class="post-stat-btn space-preview-comment-btn" data-post-id="${post.id}" data-space-id="${space.id}">
+              ${SVG.Comment('#64748B')}
+              <span>${post.comments ? post.comments.length : 0} Comments</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+
+function renderSpaceCommentsSheet(state, space) {
+  if (!activeSpacePostDetailId) return '';
+  
+  const post = space.posts.find(p => String(p.id) === String(activeSpacePostDetailId));
+  if (!post) return '';
+
+  const comments = post.comments || [];
+
+  return `
+    <div class="share-bottom-sheet-overlay" id="space-comments-overlay-mask" style="z-index: 10000;">
+      <div class="share-bottom-sheet comments-sheet" style="height: 75vh; display: flex; flex-direction: column;">
+        <div class="sheet-header">
+          <span class="sheet-title">Comments (${comments.length})</span>
+          <button class="icon-btn" id="close-space-comments-sheet-btn">
+            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+        </div>
+        
+        <div class="comments-list" style="flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 16px;">
+          ${comments.length === 0 ? `
+            <div style="text-align: center; color: var(--text-muted); font-size: 0.9rem; margin-top: 40px;">
+              No comments yet. Be the first to start the discussion!
+            </div>
+          ` : comments.map(c => `
+            <div class="comment-item" style="display: flex; gap: 12px;">
+              <img src="${c.authorAvatar || DEFAULT_AVATAR}" style="width: 32px; height: 32px; border-radius: 50%; object-fit: cover;">
+              <div style="flex: 1; background: var(--bg-main); padding: 10px 14px; border-radius: 12px; border: 1px solid var(--border-light);">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                  <span style="font-weight: 600; font-size: 0.85rem; color: var(--text-main);">${c.authorName}</span>
+                  <span style="font-size: 0.7rem; color: var(--text-muted);">${c.time}</span>
+                </div>
+                <div style="font-size: 0.85rem; color: var(--text-main);">${c.text}</div>
+              </div>
+              ${AppState.clientId === space.adminId || state.user?.publicProfile?.handle === c.authorHandle ? `
+                <button class="icon-btn delete-comment-btn" data-comment-id="${c.id}" style="align-self: center; color: #EF4444; padding: 6px;">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
+              ` : ''}
+            </div>
+          `).join('')}
+        </div>
+        
+        <div class="comments-composer" style="padding: 16px; border-top: 1px solid var(--border-light); display: flex; gap: 12px; align-items: center; background: var(--bg-card);">
+          ${(AppState.clientId === space.adminId || space.myStatus === 'approved' || space.myStatus === 'admin') ? `
+            <img src="${state.user.privateProfile.avatar}" style="width: 32px; height: 32px; border-radius: 50%; object-fit: cover;">
+            <input type="text" id="space-comment-input-field" placeholder="Add a comment..." style="flex: 1; background: var(--bg-main); border: 1px solid var(--border-light); border-radius: 100px; padding: 10px 16px; outline: none; font-size: 0.85rem; color: var(--text-main);">
+            <button class="icon-btn" id="submit-space-comment-btn" style="color: white; background: var(--primary); padding: 8px; border-radius: 50%;">
+              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
+            </button>
+          ` : `
+            <div style="flex:1; text-align:center; padding: 10px; color: var(--text-muted); font-size: 0.9rem;">
+              You must be a member to comment.
+            </div>
+          `}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderDiscoverPostPreviewModal(state) {
+  if (!state.activeDiscoverPostPreviewId) return '';
+  const postId = state.activeDiscoverPostPreviewId;
+  const post = state.discoverPosts.find(p => String(p.id) === String(postId));
+  if (!post) return '';
+
+  return `
+    <div class="fab-modal-overlay active" id="discover-post-preview-overlay" style="z-index: 10000; display: flex; flex-direction: column; background: var(--bg-main);">
+      <!-- Header -->
+      <div style="padding: 16px 20px; border-bottom: 1px solid var(--border-light); display: flex; justify-content: space-between; align-items: center; background: var(--bg-card); z-index: 10;">
+        <h2 style="margin: 0; font-size: 1.1rem; font-weight: 600; color: var(--text-main);">Post Preview</h2>
+        <button class="icon-btn" id="close-discover-post-preview-btn">
+          <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+
+      <!-- Preview Area -->
+      <div style="flex: 1; overflow-y: auto; padding: 20px;">
+        <div style="max-width: 600px; margin: 0 auto; background: var(--bg-card); padding: 20px; border-radius: 16px; box-shadow: 0 2px 10px rgba(0,0,0,0.05);">
+          <div class="post-header" style="margin-bottom: 16px;">
+            <div class="post-author-group">
+              <img src="${post.authorAvatar || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80'}" class="author-avatar" style="width: 48px; height: 48px;">
+              <div class="author-names">
+                <span class="author-display" style="font-size: 1.1rem;">${post.authorName}</span>
+                <span class="author-handle" style="font-size: 0.9rem;">${post.authorHandle}</span>
+              </div>
+            </div>
+          </div>
+          
+          <div style="font-size: 1rem; color: var(--text-main); line-height: 1.6; margin-bottom: 20px; white-space: pre-wrap;">${post.content}</div>
+          
+          ${post.mediaImages && post.mediaImages.length > 0 ? `
+            <div style="display: flex; flex-direction: column; gap: 12px; margin-bottom: 20px;">
+              ${post.mediaImages.map(img => {
+                if (img.startsWith('[VIDEO]') || img.startsWith('[MUSIC]') || img.startsWith('[DOC]') || img.startsWith('[POLL]')) return '';
+                return `<img src="${img}" style="width: 100%; border-radius: 12px; object-fit: contain; max-height: 60vh; background: #000;" alt="Attachment">`;
+              }).join('')}
+            </div>
+          ` : ''}
+
+          <div style="border-top: 1px solid var(--border-light); padding-top: 16px; display: flex; gap: 16px;">
+            <button class="post-stat-btn like-btn ${post.liked ? 'liked' : ''}" data-post-id="${post.id}">
+              ${SVG.Heart(post.liked ? '#EF4444' : '#64748B')}
+              <span style="color: ${post.liked ? '#EF4444' : 'inherit'}">${post.liked ? 'Liked' : 'Like'}</span>
+            </button>
+            <button class="post-stat-btn comment-btn" data-post-id="${post.id}">
+              ${SVG.Comment('#64748B')}
+              <span>${post.comments || 0} Comments</span>
+            </button>
           </div>
         </div>
       </div>
@@ -2452,6 +3852,7 @@ function bindAppEvents(state) {
   }
   bindStatusEvents(state);
   bindFabModalEvents(state);
+  bindAudioCallEvents(state);
 }
 
 // Private Chats Events
@@ -2629,12 +4030,72 @@ function bindChatsEvents(state) {
   // A. Click chat list item to slide into message detail threads
   const chatItems = document.querySelectorAll('.chat-item');
   chatItems.forEach(item => {
+    let pressTimer;
+    let isLongPress = false;
+    
+    const startPress = (e) => {
+      isLongPress = false;
+      pressTimer = setTimeout(() => {
+        isLongPress = true;
+        longPressedChatId = e.currentTarget.dataset.id;
+        AppState.notify();
+      }, 500);
+    };
+
+    const cancelPress = () => {
+      clearTimeout(pressTimer);
+    };
+
+    item.addEventListener('mousedown', startPress);
+    item.addEventListener('touchstart', startPress, {passive: true});
+    item.addEventListener('mouseup', cancelPress);
+    item.addEventListener('mouseleave', cancelPress);
+    item.addEventListener('touchend', cancelPress);
+    item.addEventListener('touchcancel', cancelPress);
+
     item.addEventListener('click', (e) => {
+      if (isLongPress) {
+        e.preventDefault();
+        return;
+      }
+      if (item.dataset.longPressed === 'true') {
+        item.dataset.longPressed = 'false';
+        return;
+      }
       const id = e.currentTarget.dataset.id;
       chatsSearchQuery = ''; // clear search when opening a chat
       AppState.setActiveChat(id);
     });
   });
+
+  // Long Press Action Sheet Buttons
+  const closeLongPressBtn = document.getElementById('close-long-press-btn');
+  if (closeLongPressBtn) {
+    closeLongPressBtn.addEventListener('click', () => {
+      longPressedChatId = null;
+      AppState.notify();
+    });
+  }
+
+  const pinChatBtn = document.getElementById('pin-chat-btn');
+  if (pinChatBtn) {
+    pinChatBtn.addEventListener('click', () => {
+      if (longPressedChatId) {
+        AppState.pinChatList(longPressedChatId);
+        longPressedChatId = null;
+      }
+    });
+  }
+
+  const deleteChatBtn = document.getElementById('delete-chat-btn');
+  if (deleteChatBtn) {
+    deleteChatBtn.addEventListener('click', () => {
+      if (longPressedChatId) {
+        AppState.deleteChatList(longPressedChatId);
+        longPressedChatId = null;
+      }
+    });
+  }
   
   // B. Floating Action button (+) toggles the Speed Dial Menu
   const fab = document.getElementById('fab-create-chat');
@@ -2670,8 +4131,18 @@ function bindChatsEvents(state) {
         newChatColor = '#1E40AF';
         fabModalMode = 'new-chat';
         AppState.notify();
+      } else if (action === 'new-post') {
+        AppState.setActiveTab('discover');
+        setTimeout(() => {
+          const composer = document.getElementById('discover-post-content');
+          if (composer) {
+            composer.focus();
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }
+        }, 100);
       } else if (action === 'new-call') {
-        alert("📞 Initiating Encrypted Voice Call...\n\nSecuring pipeline tunnel to your verified contacts list. End-to-end signal keys are active.");
+        fabModalMode = 'new-call';
+        AppState.notify();
       } else if (action === 'create-group') {
         groupChatName = '';
         groupChatIcon = '💬';
@@ -2709,12 +4180,21 @@ function bindChatsEvents(state) {
   const mockRecordingUi = document.getElementById('mock-recording-ui');
   let isRecording = false;
   let recordingTimer = null;
+  let recordingSeconds = 0;
   
   const handleSendMessage = () => {
     const txt = chatInput.value.trim();
-    if (txt) {
-      AppState.sendMessage(state.activeChatId, txt);
+    if (txt || state.chatAttachment) {
+      let mediaItems = [];
+      if (state.chatAttachment) {
+        if (state.chatAttachment.type === 'image') mediaItems.push(state.chatAttachment.url);
+        if (state.chatAttachment.type === 'video') mediaItems.push(`[VIDEO]${state.chatAttachment.url}`);
+        if (state.chatAttachment.type === 'music') mediaItems.push(`[MUSIC]${state.chatAttachment.url}`);
+        if (state.chatAttachment.type === 'doc') mediaItems.push(`[DOC]${state.chatAttachment.url}`);
+      }
+      AppState.sendMessage(state.activeChatId, txt, null, mediaItems);
       chatInput.value = '';
+      updateMicSendToggle();
       
       // Auto-scroll messaging list
       setTimeout(() => {
@@ -2723,9 +4203,66 @@ function bindChatsEvents(state) {
       }, 50);
     }
   };
+
+  const updateMicSendToggle = () => {
+    if (!micIcon || !sendIcon) return;
+    const hasText = chatInput.value.trim().length > 0;
+    const hasAttachment = state.chatAttachment !== null;
+    if (hasText || hasAttachment) {
+      micIcon.style.display = 'none';
+      sendIcon.style.display = 'inline-block';
+    } else {
+      micIcon.style.display = 'inline-block';
+      sendIcon.style.display = 'none';
+    }
+  };
   
   if (micOrSendBtn && chatInput) {
-    micOrSendBtn.addEventListener('click', handleSendMessage);
+    // Initial toggle state
+    updateMicSendToggle();
+    chatInput.addEventListener('input', updateMicSendToggle);
+
+    micOrSendBtn.addEventListener('click', () => {
+      const hasText = chatInput.value.trim().length > 0;
+      const hasAttachment = state.chatAttachment !== null;
+      
+      if (hasText || hasAttachment) {
+        handleSendMessage();
+      } else {
+        if (!isRecording) {
+          // Start Recording
+          isRecording = true;
+          recordingSeconds = 0;
+          chatInput.style.display = 'none';
+          if (mockRecordingUi) mockRecordingUi.style.display = 'flex';
+          
+          const timeSpan = mockRecordingUi ? mockRecordingUi.querySelector('span') : null;
+          if (timeSpan) timeSpan.innerText = '0:00';
+          
+          recordingTimer = setInterval(() => {
+            recordingSeconds++;
+            const mins = Math.floor(recordingSeconds / 60);
+            const secs = recordingSeconds % 60;
+            if (timeSpan) timeSpan.innerText = `${mins}:${secs.toString().padStart(2, '0')}`;
+          }, 1000);
+        } else {
+          // Stop Recording & Send Voice Note
+          isRecording = false;
+          clearInterval(recordingTimer);
+          chatInput.style.display = 'block';
+          if (mockRecordingUi) mockRecordingUi.style.display = 'none';
+          
+          // Send Voice Note
+          AppState.sendMessage(state.activeChatId, '', 'voice');
+          
+          setTimeout(() => {
+            const body = document.getElementById('chat-messages-body');
+            if (body) body.scrollTop = body.scrollHeight;
+          }, 50);
+        }
+      }
+    });
+
     chatInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') handleSendMessage();
     });
@@ -2756,6 +4293,258 @@ function bindChatsEvents(state) {
     });
   });
 
+  // --- Chat Attachments ---
+  const chatAttachmentToggleBtn = document.getElementById('chat-attachment-toggle-btn');
+  const chatAttachmentMenu = document.getElementById('chat-attachment-menu');
+  if (chatAttachmentToggleBtn && chatAttachmentMenu) {
+    chatAttachmentToggleBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      chatAttachmentMenu.style.display = chatAttachmentMenu.style.display === 'none' ? 'flex' : 'none';
+    });
+    // Hide when clicking outside
+    document.addEventListener('click', (e) => {
+      if (!chatAttachmentMenu.contains(e.target) && e.target !== chatAttachmentToggleBtn) {
+        chatAttachmentMenu.style.display = 'none';
+      }
+    });
+  }
+
+  const chatAttachmentOptionBtns = document.querySelectorAll('.chat-attachment-option-btn');
+  chatAttachmentOptionBtns.forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      const type = e.currentTarget.dataset.type;
+      chatAttachmentMenu.style.display = 'none';
+      
+      // Mock File Selection
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = type === 'image' ? 'image/*,video/*' : type === 'music' ? 'audio/*' : '.pdf,.doc,.docx,.txt';
+      input.onchange = (e) => {
+        const file = e.target.files[0];
+        if (file) {
+          const reader = new FileReader();
+          reader.onload = (ev) => {
+            let actualType = type;
+            if (type === 'image' && file.type.startsWith('video/')) actualType = 'video';
+            state.chatAttachment = { type: actualType, url: ev.target.result };
+            AppState.notify();
+          };
+          reader.readAsDataURL(file);
+        }
+      };
+      input.click();
+    });
+  });
+
+  const clearChatAttachmentBtn = document.getElementById('clear-chat-attachment-btn');
+  if (clearChatAttachmentBtn) {
+    clearChatAttachmentBtn.addEventListener('click', () => {
+      state.chatAttachment = null;
+      AppState.notify();
+    });
+  }
+
+  // --- Message Long Press Actions ---
+  const messageBubbles = document.querySelectorAll('.message-bubble');
+  const chatMsgActionOverlay = document.getElementById('chat-message-action-overlay');
+  const chatMsgActionSheet = document.getElementById('chat-message-action-sheet');
+  let pressTimer;
+
+  const openMsgActionSheet = (msgId) => {
+    state.activeChatActionMessageId = msgId;
+    if (chatMsgActionOverlay && chatMsgActionSheet) {
+      chatMsgActionOverlay.style.display = 'block';
+      setTimeout(() => {
+        chatMsgActionSheet.style.transform = 'translateY(0)';
+      }, 10);
+    }
+  };
+
+  const closeMsgActionSheet = () => {
+    state.activeChatActionMessageId = null;
+    if (chatMsgActionSheet) {
+      chatMsgActionSheet.style.transform = 'translateY(100%)';
+    }
+    setTimeout(() => {
+      if (chatMsgActionOverlay) chatMsgActionOverlay.style.display = 'none';
+    }, 300);
+  };
+
+  messageBubbles.forEach(bubble => {
+    let startX = 0;
+    
+    const handlePressStart = (e) => {
+      if (e.touches && e.touches.length > 0) {
+        startX = e.touches[0].clientX;
+      }
+      pressTimer = window.setTimeout(() => {
+        openMsgActionSheet(bubble.dataset.msgId);
+      }, 600);
+    };
+    
+    const handlePressEnd = (e) => {
+      clearTimeout(pressTimer);
+      if (e.changedTouches && e.changedTouches.length > 0) {
+        const endX = e.changedTouches[0].clientX;
+        // Swipe right to reply
+        if (endX - startX > 60) {
+          const msgId = bubble.dataset.msgId;
+          const chat = state.chats.find(c => c.id === state.activeChatId);
+          if (chat) {
+            const msg = chat.messages.find(m => String(m.id) === String(msgId));
+            if (msg) {
+              state.chatReplyMessage = msg;
+              AppState.notify();
+            }
+          }
+        }
+      }
+    };
+
+    bubble.addEventListener('mousedown', handlePressStart);
+    bubble.addEventListener('mouseup', handlePressEnd);
+    bubble.addEventListener('mouseleave', handlePressEnd);
+    bubble.addEventListener('touchstart', handlePressStart, {passive: true});
+    bubble.addEventListener('touchend', handlePressEnd);
+    bubble.addEventListener('touchcancel', handlePressEnd);
+  });
+
+  if (chatMsgActionOverlay) chatMsgActionOverlay.addEventListener('click', closeMsgActionSheet);
+  
+  const msgActionCancelBtn = document.getElementById('msg-action-cancel-btn');
+  if (msgActionCancelBtn) msgActionCancelBtn.addEventListener('click', closeMsgActionSheet);
+
+  const msgActionEditBtn = document.getElementById('msg-action-edit-btn');
+  const msgActionPinBtn = document.getElementById('msg-action-pin-btn');
+  const msgActionDeleteBtn = document.getElementById('msg-action-delete-btn');
+
+  if (msgActionEditBtn) {
+    msgActionEditBtn.addEventListener('click', () => {
+      if (state.activeChatActionMessageId) {
+        const newText = prompt('Edit message:');
+        if (newText !== null && newText.trim() !== '') {
+          AppState.editMessage(state.activeChatId, state.activeChatActionMessageId, newText.trim());
+        }
+      }
+      closeMsgActionSheet();
+    });
+  }
+
+  if (msgActionPinBtn) {
+    msgActionPinBtn.addEventListener('click', () => {
+      if (state.activeChatActionMessageId) {
+        AppState.pinMessage(state.activeChatId, state.activeChatActionMessageId);
+      }
+      closeMsgActionSheet();
+    });
+  }
+
+  if (msgActionDeleteBtn) {
+    msgActionDeleteBtn.addEventListener('click', () => {
+      if (state.activeChatActionMessageId && confirm('Are you sure you want to delete this message?')) {
+        AppState.deleteMessage(state.activeChatId, state.activeChatActionMessageId);
+      }
+      closeMsgActionSheet();
+    });
+  }
+
+  const msgActionReplyBtn = document.getElementById('msg-action-reply-btn');
+  if (msgActionReplyBtn) {
+    msgActionReplyBtn.addEventListener('click', () => {
+      if (state.activeChatActionMessageId) {
+        const chat = state.chats.find(c => c.id === state.activeChatId);
+        if (chat) {
+          const msg = chat.messages.find(m => String(m.id) === String(state.activeChatActionMessageId));
+          if (msg) {
+            state.chatReplyMessage = msg;
+            AppState.notify();
+          }
+        }
+      }
+      closeMsgActionSheet();
+    });
+  }
+
+  const clearChatReplyBtn = document.getElementById('clear-chat-reply-btn');
+  if (clearChatReplyBtn) {
+    clearChatReplyBtn.addEventListener('click', () => {
+      state.chatReplyMessage = null;
+      AppState.notify();
+    });
+  }
+
+  // --- Forward Message Actions ---
+  const msgActionForwardBtn = document.getElementById('msg-action-forward-btn');
+  if (msgActionForwardBtn) {
+    msgActionForwardBtn.addEventListener('click', () => {
+      if (state.activeChatActionMessageId) {
+        const chat = state.chats.find(c => c.id === state.activeChatId);
+        if (chat) {
+          const msg = chat.messages.find(m => String(m.id) === String(state.activeChatActionMessageId));
+          if (msg) {
+            state.chatForwardMessage = msg;
+            state.showForwardModal = true;
+            AppState.notify();
+          }
+        }
+      }
+      closeMsgActionSheet();
+    });
+  }
+
+  const forwardModalOverlay = document.getElementById('forward-modal-overlay');
+  const forwardModalClose = document.getElementById('forward-modal-close');
+  const closeForwardModal = () => {
+    state.showForwardModal = false;
+    state.chatForwardMessage = null;
+    AppState.notify();
+  };
+  if (forwardModalOverlay) forwardModalOverlay.addEventListener('click', closeForwardModal);
+  if (forwardModalClose) forwardModalClose.addEventListener('click', closeForwardModal);
+
+  const forwardContactItems = document.querySelectorAll('.forward-contact-item');
+  forwardContactItems.forEach(item => {
+    item.addEventListener('click', (e) => {
+      const targetChatId = e.currentTarget.dataset.chatId;
+      if (state.chatForwardMessage && targetChatId) {
+        AppState.forwardMessage(state.chatForwardMessage, targetChatId);
+      }
+    });
+  });
+
+  // --- Voice Note Playback ---
+  const voicePlayBtns = document.querySelectorAll('.voice-play-btn[data-voice-id]');
+  voicePlayBtns.forEach(btn => {
+    const preventInterference = (e) => {
+      e.stopPropagation();
+    };
+    btn.addEventListener('mousedown', preventInterference);
+    btn.addEventListener('touchstart', preventInterference, {passive: true});
+    btn.addEventListener('touchend', preventInterference);
+
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      const isPlaying = btn.dataset.playing === 'true';
+      const playIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="white" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>`;
+      const pauseIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="white" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>`;
+      
+      if (isPlaying) {
+        btn.dataset.playing = 'false';
+        btn.innerHTML = playIcon;
+      } else {
+        btn.dataset.playing = 'true';
+        btn.innerHTML = pauseIcon;
+        // Simulate playing for 3 seconds
+        setTimeout(() => {
+          if (btn.dataset.playing === 'true') {
+            btn.dataset.playing = 'false';
+            btn.innerHTML = playIcon;
+          }
+        }, 3000);
+      }
+    });
+  });
 }
 
 /* -------------------------------------------------------------
@@ -2793,6 +4582,33 @@ function bindFabModalEvents(state) {
   if (overlay) overlay.addEventListener('click', (e) => { if (e.target === overlay) closeModal(); });
   if (closeBtn) closeBtn.addEventListener('click', closeModal);
   if (cancelBtn) cancelBtn.addEventListener('click', closeModal);
+
+  // ── NEW CALL events ──────────────────────────────────────────
+  const callContactItems = document.querySelectorAll('.call-contact-item');
+  callContactItems.forEach(item => {
+    item.addEventListener('click', (e) => {
+      const chatId = e.currentTarget.dataset.chatId;
+      if (chatId) {
+        closeModal();
+        setTimeout(() => {
+          state.activeCall = {
+            chatId: chatId,
+            status: 'ringing'
+          };
+          AppState.notify();
+          
+          // Simulate answer after 3 seconds
+          setTimeout(() => {
+            if (state.activeCall && state.activeCall.status === 'ringing') {
+              state.activeCall.status = 'active';
+              state.activeCall.startTime = Date.now();
+              AppState.notify();
+            }
+          }, 3000);
+        }, 300); // Wait for modal to slide down
+      }
+    });
+  });
 
   // ── NEW CHAT events ──────────────────────────────────────────
   const nameInput  = document.getElementById('new-chat-name-input');
@@ -3116,14 +4932,43 @@ function bindFabModalEvents(state) {
   }
 
   // New Space Post Events
-  const spacePostInput = document.getElementById('space-post-input');
+  const spacePostTitleInput = document.getElementById('space-post-title-input');
+  const spacePostContentInput = document.getElementById('space-post-content-input');
+  const spacePostAttachBtn = document.getElementById('space-post-attach-btn');
+  const spacePostImageInput = document.getElementById('space-post-image-input');
+  const spacePostFilename = document.getElementById('space-post-image-filename');
   const spacePostSubmitBtn = document.getElementById('fab-create-post-submit');
 
-  if (spacePostInput) {
-    spacePostInput.addEventListener('input', (e) => {
+  const updateSpacePostSubmitState = () => {
+    if (spacePostSubmitBtn) {
+      spacePostSubmitBtn.disabled = !newSpacePostTitle.trim() || !newSpacePostContent.trim();
+    }
+  };
+
+  if (spacePostTitleInput) {
+    spacePostTitleInput.addEventListener('input', (e) => {
       newSpacePostTitle = e.target.value;
-      if (spacePostSubmitBtn) {
-        spacePostSubmitBtn.disabled = !newSpacePostTitle.trim();
+      updateSpacePostSubmitState();
+    });
+  }
+
+  if (spacePostContentInput) {
+    spacePostContentInput.addEventListener('input', (e) => {
+      newSpacePostContent = e.target.value;
+      updateSpacePostSubmitState();
+    });
+  }
+
+  if (spacePostAttachBtn && spacePostImageInput) {
+    spacePostAttachBtn.addEventListener('click', () => {
+      spacePostImageInput.click();
+    });
+
+    spacePostImageInput.addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (file) {
+        newSpacePostImageBlob = file;
+        if (spacePostFilename) spacePostFilename.textContent = file.name;
       }
     });
   }
@@ -3131,15 +4976,19 @@ function bindFabModalEvents(state) {
   if (spacePostSubmitBtn) {
     spacePostSubmitBtn.addEventListener('click', async () => {
       const title = newSpacePostTitle.trim();
-      if (!title || !newSpacePostSpaceId) return;
+      const content = newSpacePostContent.trim();
+      if (!title || !content || !newSpacePostSpaceId) return;
       
       spacePostSubmitBtn.disabled = true;
       spacePostSubmitBtn.innerHTML = 'Posting...';
       
-      const success = await AppState.createSpacePostAction(newSpacePostSpaceId, title);
+      const success = await AppState.createSpacePostAction(newSpacePostSpaceId, title, content, newSpacePostImageBlob);
       
       if (success) {
         closeModal();
+        newSpacePostTitle = '';
+        newSpacePostContent = '';
+        newSpacePostImageBlob = null;
       } else {
         spacePostSubmitBtn.innerHTML = 'Post Announcement';
         spacePostSubmitBtn.disabled = false;
@@ -3324,24 +5173,61 @@ function bindStatusEvents(state) {
     });
   }
 
-  // Status viewer — reactions and reshare
-  const reactionEmojis = document.querySelectorAll('.status-reaction-emoji');
+  // Status viewer — like and reply
+  const likeBtn = document.getElementById('status-like-btn');
+  const likeIcon = document.getElementById('status-like-icon');
+  const replyInput = document.getElementById('status-reply-input');
   const reshareBtn = document.querySelector('.status-reshare-btn');
   const feedbackToast = document.getElementById('status-feedback-toast');
 
-  if (reactionEmojis.length > 0 && viewerId) {
-    reactionEmojis.forEach(emojiEl => {
-      emojiEl.addEventListener('click', (e) => {
-        e.stopPropagation(); // Prevent tapNext from firing
-        const emoji = e.target.getAttribute('data-emoji');
+  if (likeBtn && viewerId) {
+    likeBtn.addEventListener('click', (e) => {
+      e.stopPropagation(); // Prevent tapNext from firing
+      
+      const isLiked = likeIcon.getAttribute('fill') === '#EF4444';
+      
+      if (isLiked) {
+        likeIcon.setAttribute('fill', 'none');
+        likeIcon.setAttribute('stroke', 'white');
+      } else {
+        likeIcon.setAttribute('fill', '#EF4444');
+        likeIcon.setAttribute('stroke', '#EF4444');
+        
+        // Add a nice pop animation
+        likeBtn.style.transform = 'scale(1.2)';
+        setTimeout(() => { likeBtn.style.transform = 'scale(1)'; }, 200);
+        
         if (feedbackToast) {
-          feedbackToast.textContent = `Reacted with ${emoji}`;
+          feedbackToast.textContent = 'Liked Status ❤️';
           feedbackToast.classList.add('show');
           setTimeout(() => {
             feedbackToast.classList.remove('show');
           }, 2000);
         }
-      });
+      }
+    });
+  }
+
+  if (replyInput) {
+    replyInput.addEventListener('click', (e) => {
+      e.stopPropagation(); // Prevent tapNext from firing
+    });
+    
+    replyInput.addEventListener('keydown', (e) => {
+      e.stopPropagation(); // Prevent tapNext/prev logic if any global keys were mapped
+      if (e.key === 'Enter' && replyInput.value.trim() !== '') {
+        const text = replyInput.value.trim();
+        replyInput.value = '';
+        replyInput.blur();
+        
+        if (feedbackToast) {
+          feedbackToast.textContent = 'Reply Sent 🚀';
+          feedbackToast.classList.add('show');
+          setTimeout(() => {
+            feedbackToast.classList.remove('show');
+          }, 2000);
+        }
+      }
     });
   }
 
@@ -3528,6 +5414,12 @@ function bindStatusEvents(state) {
   }
 
   const postImageBtn = document.getElementById('status-post-image-btn');
+  const expirationSelect = document.getElementById('status-expiration-select');
+  if (expirationSelect) {
+    expirationSelect.addEventListener('change', (e) => {
+      AppState.setStatusExpirationHours(parseInt(e.target.value));
+    });
+  }
   if (postImageBtn) {
     postImageBtn.addEventListener('click', async () => {
       if (statusSelectedFile) {
@@ -3641,6 +5533,10 @@ function bindStatusEvents(state) {
   if (voiceStartBtn) {
     voiceStartBtn.addEventListener('click', async () => {
       try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          alert('Microphone access is not supported in this browser or requires a secure context (HTTPS/localhost).');
+          return;
+        }
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         statusVoiceChunks = [];
         statusVoiceRecorder = new MediaRecorder(stream);
@@ -3659,7 +5555,8 @@ function bindStatusEvents(state) {
           } catch (e) {}
           
           if (statusVoiceChunks.length > 0) {
-            statusVoiceAudioBlob = new Blob(statusVoiceChunks, { type: 'audio/webm' });
+            const mimeType = statusVoiceChunks[0].type || statusVoiceRecorder.mimeType || 'audio/webm';
+            statusVoiceAudioBlob = new Blob(statusVoiceChunks, { type: mimeType });
             statusVoiceAudioUrl = URL.createObjectURL(statusVoiceAudioBlob);
             statusVoiceRecordingState = 'finished';
           } else {
@@ -3940,7 +5837,7 @@ function bindSpacesEvents(state) {
     });
   });
   
-  // B. Space Detail Header Actions (Back, Edit, Delete)
+  // B. Space Detail Header Actions (Back, Action Sheet)
   const backBtn = document.getElementById('space-back-btn');
   if (backBtn) {
     backBtn.addEventListener('click', () => {
@@ -3949,9 +5846,42 @@ function bindSpacesEvents(state) {
     });
   }
 
-  const editSpaceBtn = document.getElementById('space-edit-btn');
-  if (editSpaceBtn) {
-    editSpaceBtn.addEventListener('click', (e) => {
+  const spaceAdminMenuBtn = document.getElementById('space-admin-menu-btn');
+  const spaceAdminSheet = document.getElementById('space-admin-sheet');
+  const spaceAdminOverlay = document.getElementById('space-admin-overlay');
+
+  const closeSpaceAdminSheet = () => {
+    if (spaceAdminSheet && spaceAdminOverlay) {
+      spaceAdminSheet.style.transform = 'translateY(100%)';
+      setTimeout(() => {
+        spaceAdminOverlay.style.display = 'none';
+      }, 300);
+    }
+  };
+
+  if (spaceAdminMenuBtn) {
+    spaceAdminMenuBtn.addEventListener('click', () => {
+      if (spaceAdminSheet && spaceAdminOverlay) {
+        spaceAdminOverlay.style.display = 'block';
+        void spaceAdminOverlay.offsetWidth;
+        spaceAdminSheet.style.transform = 'translateY(0)';
+      }
+    });
+  }
+
+  if (spaceAdminOverlay) {
+    spaceAdminOverlay.addEventListener('click', closeSpaceAdminSheet);
+  }
+
+  const sheetCancelBtn = document.getElementById('sheet-space-cancel-btn');
+  if (sheetCancelBtn) {
+    sheetCancelBtn.addEventListener('click', closeSpaceAdminSheet);
+  }
+
+  const sheetEditSpaceBtn = document.getElementById('sheet-edit-space-btn');
+  if (sheetEditSpaceBtn) {
+    sheetEditSpaceBtn.addEventListener('click', (e) => {
+      closeSpaceAdminSheet();
       const spaceId = e.currentTarget.dataset.spaceId;
       const space = state.spaces.find(s => s.id === spaceId);
       if (space) {
@@ -3964,20 +5894,29 @@ function bindSpacesEvents(state) {
     });
   }
 
-  const deleteSpaceBtn = document.getElementById('space-delete-btn');
-  if (deleteSpaceBtn) {
-    deleteSpaceBtn.addEventListener('click', async (e) => {
+  const sheetDeleteSpaceBtn = document.getElementById('sheet-delete-space-btn');
+  if (sheetDeleteSpaceBtn) {
+    sheetDeleteSpaceBtn.addEventListener('click', async (e) => {
+      closeSpaceAdminSheet();
       const spaceId = e.currentTarget.dataset.spaceId;
       const confirmed = confirm('Are you sure you want to delete this space?');
       if (confirmed) {
         const success = await AppState.deleteSpaceAction(spaceId);
         if (success) {
           activeSpaceDetailId = null;
-          // Note: AppState.deleteSpaceAction already calls notify() on success
         } else {
           alert('Failed to delete space. Please try again.');
         }
       }
+    });
+  }
+
+  const sheetManageMembersBtn = document.getElementById('sheet-manage-members-btn');
+  if (sheetManageMembersBtn) {
+    sheetManageMembersBtn.addEventListener('click', (e) => {
+      closeSpaceAdminSheet();
+      fabModalMode = 'manage-members';
+      AppState.notify();
     });
   }
   
@@ -4050,12 +5989,70 @@ function bindSpacesEvents(state) {
   // D. My Groups list click
   const chatItems = document.querySelectorAll('.chat-item');
   chatItems.forEach(item => {
+    let pressTimer;
+    
+    const handleLongPress = async () => {
+      item.dataset.longPressed = 'true';
+      const id = item.dataset.id;
+      const confirmed = confirm('Are you sure you want to delete this group?');
+      if (confirmed) {
+        const success = await AppState.deleteChatAction(id);
+        if (!success) alert('Failed to delete group.');
+      }
+    };
+
+    item.addEventListener('touchstart', () => {
+      pressTimer = setTimeout(handleLongPress, 600);
+    });
+    item.addEventListener('touchend', () => clearTimeout(pressTimer));
+    item.addEventListener('touchmove', () => clearTimeout(pressTimer));
+
+    item.addEventListener('mousedown', () => {
+      pressTimer = setTimeout(handleLongPress, 600);
+    });
+    item.addEventListener('mouseup', () => clearTimeout(pressTimer));
+    item.addEventListener('mouseleave', () => clearTimeout(pressTimer));
+
     item.addEventListener('click', (e) => {
+      if (item.dataset.longPressed === 'true') {
+        item.dataset.longPressed = 'false';
+        return;
+      }
       const id = e.currentTarget.dataset.id;
       AppState.setActiveTab('chats');
       AppState.setActiveChat(id);
     });
   });
+
+  // Membership Actions
+  const requestJoinBtn = document.getElementById('space-request-join-btn');
+  if (requestJoinBtn) {
+    requestJoinBtn.addEventListener('click', async (e) => {
+      const spaceId = e.currentTarget.dataset.spaceId;
+      await AppState.requestJoinSpaceAction(spaceId);
+    });
+  }
+
+  const approveMemberBtns = document.querySelectorAll('.space-member-approve-btn');
+  approveMemberBtns.forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      const spaceId = e.currentTarget.dataset.spaceId;
+      const userId = e.currentTarget.dataset.userId;
+      await AppState.approveSpaceMemberAction(spaceId, userId);
+    });
+  });
+
+  const removeMemberBtns = document.querySelectorAll('.space-member-remove-btn');
+  removeMemberBtns.forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      if(confirm('Are you sure you want to remove this member?')) {
+        const spaceId = e.currentTarget.dataset.spaceId;
+        const userId = e.currentTarget.dataset.userId;
+        await AppState.removeSpaceMemberAction(spaceId, userId);
+      }
+    });
+  });
+
   // E. Post to Forum Button
   const postForumBtn = document.getElementById('btn-post-forum');
   if (postForumBtn) {
@@ -4063,10 +6060,114 @@ function bindSpacesEvents(state) {
       const spaceId = e.currentTarget.dataset.spaceId;
       newSpacePostSpaceId = spaceId;
       newSpacePostTitle = '';
+      newSpacePostContent = '';
+      newSpacePostImageBlob = null;
       fabModalMode = 'new-space-post';
       AppState.notify();
     });
   }
+
+  // F. Join Space Chat
+  const joinChatBtn = document.getElementById('space-join-chat-btn');
+  if (joinChatBtn) {
+    joinChatBtn.addEventListener('click', (e) => {
+      const spaceId = e.currentTarget.dataset.spaceId;
+      AppState.joinSpaceChat(spaceId);
+    });
+  }
+
+  // G. Space Post Actions (Delete Post, View Comments)
+  const deletePostBtns = document.querySelectorAll('.delete-space-post-btn');
+  deletePostBtns.forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const postId = e.currentTarget.dataset.postId;
+      if (confirm('Delete this post?')) {
+        await AppState.deleteSpacePostAction(activeSpaceDetailId, postId);
+      }
+    });
+  });
+
+  const spacePostClickables = document.querySelectorAll('.space-post-clickable');
+  spacePostClickables.forEach(el => {
+    el.addEventListener('click', (e) => {
+      const postId = e.currentTarget.dataset.postId;
+      AppState.openSpacePostPreview(activeSpaceDetailId, postId);
+    });
+  });
+
+  const spaceLikeBtns = document.querySelectorAll('.space-like-btn');
+  spaceLikeBtns.forEach(el => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const postId = e.currentTarget.dataset.postId;
+      const spaceId = e.currentTarget.dataset.spaceId;
+      AppState.likeSpacePostAction(spaceId, postId);
+    });
+  });
+
+  const spaceCommentBtns = document.querySelectorAll('.space-comment-btn, .space-preview-comment-btn');
+  spaceCommentBtns.forEach(el => {
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const postId = e.currentTarget.dataset.postId;
+      activeSpacePostDetailId = postId;
+      spacePostCommentText = '';
+      if (e.currentTarget.classList.contains('space-preview-comment-btn')) {
+        AppState.closeSpacePostPreview();
+      } else {
+        AppState.notify();
+      }
+    });
+  });
+
+  const closeSpacePreviewBtn = document.getElementById('close-space-post-preview-btn');
+  if (closeSpacePreviewBtn) {
+    closeSpacePreviewBtn.addEventListener('click', () => {
+      AppState.closeSpacePostPreview();
+    });
+  }
+
+  // H. Space Post Comments Bottom Sheet
+  const closeSpaceCommentsBtn = document.getElementById('close-space-comments-sheet-btn');
+  const spaceCommentsMask = document.getElementById('space-comments-overlay-mask');
+  
+  const closeSpaceComments = (e) => {
+    if (e && e.target && e.target.id !== 'space-comments-overlay-mask' && e.currentTarget.id !== 'close-space-comments-sheet-btn') return;
+    activeSpacePostDetailId = null;
+    spacePostCommentText = '';
+    AppState.notify();
+  };
+
+  if (closeSpaceCommentsBtn) closeSpaceCommentsBtn.addEventListener('click', closeSpaceComments);
+  if (spaceCommentsMask) spaceCommentsMask.addEventListener('click', closeSpaceComments);
+
+  const spaceCommentInput = document.getElementById('space-comment-input-field');
+  const spaceCommentSendBtn = document.getElementById('submit-space-comment-btn');
+
+  if (spaceCommentSendBtn && spaceCommentInput) {
+    const submitSpaceComment = async () => {
+      const text = spaceCommentInput.value.trim();
+      if (!text) return;
+      await AppState.addSpacePostCommentAction(activeSpaceDetailId, activeSpacePostDetailId, text);
+      spaceCommentInput.value = '';
+    };
+
+    spaceCommentSendBtn.addEventListener('click', submitSpaceComment);
+    spaceCommentInput.addEventListener('keypress', (e) => {
+      if (e.key === 'Enter') submitSpaceComment();
+    });
+  }
+
+  const deleteCommentBtns = document.querySelectorAll('.delete-comment-btn');
+  deleteCommentBtns.forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      const commentId = e.currentTarget.dataset.commentId;
+      if (confirm('Delete this comment?')) {
+        await AppState.deleteSpacePostCommentAction(activeSpaceDetailId, activeSpacePostDetailId, commentId);
+      }
+    });
+  });
 }
 
 // Discover Public Feed Events
@@ -4181,6 +6282,7 @@ function bindDiscoverEvents(state) {
   }
 
   // A. Liking tweet interaction
+  const mediaItems = document.querySelectorAll('.discover-media-item');
   mediaItems.forEach(item => {
     item.addEventListener('click', (e) => {
       const src = e.currentTarget.dataset.src || e.currentTarget.src || e.currentTarget.getAttribute('src');
@@ -4195,6 +6297,22 @@ function bindDiscoverEvents(state) {
       AppState.closeMediaPreview();
     });
   }
+
+  const discoverPostClickables = document.querySelectorAll('.discover-post-clickable');
+  discoverPostClickables.forEach(el => {
+    el.addEventListener('click', (e) => {
+      const postId = e.currentTarget.dataset.postId;
+      AppState.openDiscoverPostPreview(postId);
+    });
+  });
+
+  const closeDiscoverPreviewBtn = document.getElementById('close-discover-post-preview-btn');
+  if (closeDiscoverPreviewBtn) {
+    closeDiscoverPreviewBtn.addEventListener('click', () => {
+      AppState.closeDiscoverPostPreview();
+    });
+  }
+
   // A. Liking tweet interaction
   const likeBtns = document.querySelectorAll('.like-btn');
   likeBtns.forEach(btn => {
@@ -4211,6 +6329,19 @@ function bindDiscoverEvents(state) {
       activeSharePostId = e.currentTarget.dataset.postId;
       selectedShareChatId = null; // Reset selection
       AppState.notify();
+    });
+  });
+
+  // C. Comments click opens bottom sheet
+  const commentBtns = document.querySelectorAll('.comment-btn');
+  commentBtns.forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      const id = e.currentTarget.dataset.postId;
+      // Close preview if it's open so it doesn't block the comments sheet
+      if (AppState.state.activeDiscoverPostPreviewId) {
+        AppState.state.activeDiscoverPostPreviewId = null;
+      }
+      AppState.openCommentsSheet(id);
     });
   });
 
@@ -4238,12 +6369,16 @@ function bindDiscoverEvents(state) {
   const attachOptions = document.getElementById('discover-attach-options');
   
   if (attachPlusBtn && attachOptions) {
-    attachPlusBtn.addEventListener('click', () => {
-      attachOptions.style.display = attachOptions.style.display === 'none' ? 'flex' : 'none';
-      if(attachOptions.style.display === 'flex') {
+    attachPlusBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const currentDisplay = attachOptions.style.display;
+      if (currentDisplay === 'none' || currentDisplay === '') {
+        attachOptions.style.display = 'flex';
         attachPlusBtn.style.transform = 'rotate(45deg)';
         attachPlusBtn.style.transition = 'transform 0.2s';
       } else {
+        attachOptions.style.display = 'none';
         attachPlusBtn.style.transform = 'rotate(0deg)';
       }
     });
@@ -4329,7 +6464,7 @@ function bindDiscoverEvents(state) {
   const mask = document.getElementById('share-overlay-mask');
   if (mask) {
     mask.addEventListener('click', (e) => {
-      if (e.target.id === 'share-overlay-mask' || e.target.id === 'close-share-sheet-btn') {
+      if (e.target.id === 'share-overlay-mask' || e.target.closest('#close-share-sheet-btn')) {
         activeSharePostId = null;
         AppState.notify();
       }
@@ -4361,6 +6496,35 @@ function bindDiscoverEvents(state) {
     });
   }
 
+  // F. Comments Sheet Logic
+  const closeCommentsBtn = document.getElementById('close-comments-sheet-btn');
+  const commentsMask = document.getElementById('comments-overlay-mask');
+  
+  const closeComments = (e) => {
+    if (e && e.target && e.target.id !== 'comments-overlay-mask' && e.currentTarget.id !== 'close-comments-sheet-btn') return;
+    AppState.closeCommentsSheet();
+  };
+
+  if (closeCommentsBtn) closeCommentsBtn.addEventListener('click', closeComments);
+  if (commentsMask) commentsMask.addEventListener('click', closeComments);
+
+  const submitCommentBtn = document.getElementById('submit-comment-btn');
+  const commentInput = document.getElementById('comment-input-field');
+  
+  if (submitCommentBtn && commentInput) {
+    const submitComment = () => {
+      const text = commentInput.value.trim();
+      if (!text || !AppState.state.activeCommentsPostId) return;
+      
+      AppState.addDiscoverComment(AppState.state.activeCommentsPostId, text);
+      commentInput.value = '';
+    };
+
+    submitCommentBtn.addEventListener('click', submitComment);
+    commentInput.addEventListener('keypress', (e) => {
+      if (e.key === 'Enter') submitComment();
+    });
+  }
 }
 
 /* -------------------------------------------------------------
@@ -4561,6 +6725,195 @@ function renderProfileHub(state) {
   const monitorIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>`;
   const helpIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>`;
   const trashIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>`;
+
+  if (settings.activeSubView) {
+    let title = '';
+    let content = '';
+
+    if (settings.activeSubView === 'privacy') {
+      title = 'Privacy Controls';
+      content = `
+        <div class="profile-hub-card">
+          <div class="setting-item-row privacy-option-row" data-type="lastSeenPrivacy" style="cursor: pointer;">
+            <div class="setting-item-meta">
+              <span class="setting-item-label">Last Seen & Online</span>
+              <span class="setting-item-desc">Who can see when you're online.</span>
+            </div>
+            <div style="font-size: 0.85rem; color: var(--primary); font-weight: 600;">${settings.lastSeenPrivacy || 'Nobody'}</div>
+          </div>
+          <div class="setting-item-row privacy-option-row" data-type="profilePhotoPrivacy" style="cursor: pointer;">
+            <div class="setting-item-meta">
+              <span class="setting-item-label">Profile Photo</span>
+              <span class="setting-item-desc">Who can view your private avatar.</span>
+            </div>
+            <div style="font-size: 0.85rem; color: var(--primary); font-weight: 600;">${settings.profilePhotoPrivacy || 'Contacts Only'}</div>
+          </div>
+          <div class="setting-item-row">
+            <div class="setting-item-meta">
+              <span class="setting-item-label">Read Receipts</span>
+              <span class="setting-item-desc">Let others know when you've read their messages.</span>
+            </div>
+            <label class="switch-control">
+              <input type="checkbox" checked>
+              <span class="switch-slider"></span>
+            </label>
+          </div>
+          <div class="setting-item-row" id="blocked-contacts-row" style="border-bottom: none; cursor: pointer;">
+            <div class="setting-item-meta">
+              <span class="setting-item-label">Blocked Contacts</span>
+              <span class="setting-item-desc">Manage the contacts you've blocked.</span>
+            </div>
+            <div style="font-size: 0.85rem; color: var(--text-muted);">${(settings.blockedContacts || []).length} Contacts ➜</div>
+          </div>
+        </div>
+      `;
+    } else if (settings.activeSubView === 'blocked') {
+      title = 'Blocked Contacts';
+      const blockedList = settings.blockedContacts || [];
+      content = `
+        <div class="profile-hub-card" style="padding: 0; overflow: hidden;">
+          ${blockedList.length === 0 ? `
+            <div style="padding: 32px 20px; text-align: center; color: var(--text-muted);">
+              You have no blocked contacts.
+            </div>
+          ` : blockedList.map(contact => `
+            <div class="setting-item-row" style="display: flex; justify-content: space-between; align-items: center; padding: 16px;">
+              <div style="display: flex; align-items: center; gap: 12px;">
+                <img src="${contact.avatar}" style="width: 40px; height: 40px; border-radius: 50%; object-fit: cover;">
+                <div>
+                  <div style="font-weight: 600; font-size: 0.95rem;">${contact.name}</div>
+                  ${contact.reason && contact.reason !== 'none' ? `<div style="font-size: 0.75rem; color: #DC2626;">Reported: ${contact.reason}</div>` : ''}
+                </div>
+              </div>
+              <button class="btn-primary unblock-btn" data-id="${contact.id}" style="background: var(--bg-main); color: var(--primary); padding: 6px 12px; font-size: 0.8rem; height: auto;">Unblock</button>
+            </div>
+          `).join('')}
+        </div>
+      `;
+    } else if (settings.activeSubView === 'backup') {
+      title = 'Chat Backup';
+      const isDriveConnected = state.drive && state.drive.connected;
+      const driveEmail = state.drive ? state.drive.email : '';
+      const lastTime = state.drive && state.drive.lastBackupTime ? new Date(state.drive.lastBackupTime).toLocaleString() : 'Never';
+      const lastSize = state.drive && state.drive.lastBackupSize ? state.drive.lastBackupSize : '0 MB';
+      
+      content = `
+        <div class="profile-hub-card" style="text-align: center; padding: 30px 20px;">
+          <div style="margin: 0 auto 16px; width: 64px; height: 64px; border-radius: 50%; background: rgba(59, 130, 246, 0.1); display: flex; align-items: center; justify-content: center; color: var(--primary);">
+            ${cloudIcon}
+          </div>
+          <h3 style="margin: 0 0 8px; font-size: 1.2rem;">Google Drive Backup</h3>
+          <p style="color: var(--text-muted); font-size: 0.9rem; margin-bottom: 24px;">Your messages and media are backed up securely to your Google Drive hidden app folder.</p>
+          
+          <div style="background: var(--bg-main); border-radius: 12px; padding: 16px; text-align: left; margin-bottom: 24px;">
+            <div style="display:flex; justify-content: space-between; margin-bottom: 8px;">
+              <span style="font-size: 0.85rem; color: var(--text-muted);">Account</span>
+              <span style="font-size: 0.85rem; font-weight: 600;">${isDriveConnected ? driveEmail : 'Not Connected'}</span>
+            </div>
+            <div style="display:flex; justify-content: space-between; margin-bottom: 8px;">
+              <span style="font-size: 0.85rem; color: var(--text-muted);">Last Backup</span>
+              <span style="font-size: 0.85rem; font-weight: 600;">${lastTime}</span>
+            </div>
+            <div style="display:flex; justify-content: space-between;">
+              <span style="font-size: 0.85rem; color: var(--text-muted);">Size</span>
+              <span style="font-size: 0.85rem; font-weight: 600;">${lastSize}</span>
+            </div>
+          </div>
+
+          ${isDriveConnected ? `
+            <button class="btn-primary" id="start-backup-btn" style="width: 100%; margin-bottom: 12px;">Back Up Now</button>
+            ${state.drive.backups && state.drive.backups.length > 0 ? `
+              <button class="btn-primary" id="restore-backup-btn" data-id="${state.drive.backups[0].id}" style="width: 100%; margin-bottom: 16px; background: var(--bg-card); color: var(--primary); border: 1px solid var(--primary);">Restore Chat Backup</button>
+            ` : ''}
+          ` : `
+            <button class="btn-primary" id="connect-drive-btn" style="width: 100%; margin-bottom: 16px;">Connect Google Drive</button>
+          `}
+          
+          <div class="setting-item-row" style="text-align: left; border-bottom: none; padding-bottom: 0;">
+            <div class="setting-item-meta">
+              <span class="setting-item-label">Auto Backup</span>
+              <span class="setting-item-desc">Daily</span>
+            </div>
+            <div style="color: var(--primary); font-size: 0.85rem; font-weight: 600;">Edit</div>
+          </div>
+        </div>
+      `;
+    } else if (settings.activeSubView === 'storage') {
+      title = 'Data & Storage';
+      content = `
+        <div class="profile-hub-card">
+          <div style="padding-bottom: 20px; border-bottom: 1px solid var(--border-color); margin-bottom: 20px;">
+            <div style="display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 12px;">
+              <div>
+                <div style="font-size: 1.5rem; font-weight: 700;">1.2 GB</div>
+                <div style="font-size: 0.8rem; color: var(--text-muted);">Used of 10 GB Limit</div>
+              </div>
+            </div>
+            <!-- Progress bar -->
+            <div style="width: 100%; height: 8px; background: var(--bg-main); border-radius: 4px; overflow: hidden; display: flex;">
+              <div style="width: 60%; background: #3B82F6;"></div>
+              <div style="width: 25%; background: #10B981;"></div>
+              <div style="width: 15%; background: #F59E0B;"></div>
+            </div>
+            <div style="display: flex; gap: 16px; margin-top: 12px; font-size: 0.75rem;">
+              <div style="display:flex; align-items:center; gap: 4px;"><div style="width:8px; height:8px; border-radius:50%; background:#3B82F6;"></div> Media</div>
+              <div style="display:flex; align-items:center; gap: 4px;"><div style="width:8px; height:8px; border-radius:50%; background:#10B981;"></div> Docs</div>
+              <div style="display:flex; align-items:center; gap: 4px;"><div style="width:8px; height:8px; border-radius:50%; background:#F59E0B;"></div> Voice</div>
+            </div>
+          </div>
+          
+          <div class="setting-item-row" style="border-bottom: none; cursor: pointer;">
+            <div class="setting-item-meta">
+              <span class="setting-item-label" style="color: #EF4444;">Clear All Cache</span>
+              <span class="setting-item-desc">Free up space by clearing temporary files.</span>
+            </div>
+            ${trashIcon}
+          </div>
+        </div>
+      `;
+    } else if (settings.activeSubView === 'help') {
+      title = 'Help & Support';
+      content = `
+        <div class="profile-hub-card">
+          <div class="setting-item-row" style="cursor: pointer;">
+            <div class="setting-item-meta">
+              <span class="setting-item-label">Help Center</span>
+              <span class="setting-item-desc">Read FAQ and troubleshooting articles.</span>
+            </div>
+            <div style="font-size: 0.85rem; color: var(--text-muted);">➜</div>
+          </div>
+          <div class="setting-item-row" style="cursor: pointer;">
+            <div class="setting-item-meta">
+              <span class="setting-item-label">Contact Us</span>
+              <span class="setting-item-desc">Questions? Need help? Chat with our team.</span>
+            </div>
+            <div style="font-size: 0.85rem; color: var(--text-muted);">➜</div>
+          </div>
+          <div class="setting-item-row" style="border-bottom: none;">
+            <div class="setting-item-meta">
+              <span class="setting-item-label">App Info</span>
+              <span class="setting-item-desc">Omni Beta Version 1.0.4</span>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="profile-hub-overlay">
+        <header class="profile-hub-header">
+          <button class="icon-btn" id="subview-back-btn" title="Back">
+            ${SVG.Back(state.theme === 'dark' ? '#F9FAFB' : '#0F172A')}
+          </button>
+          <span class="profile-hub-title">${title}</span>
+          <div style="width: 40px;"></div> <!-- Spacer -->
+        </header>
+        <div class="profile-hub-content">
+          ${content}
+        </div>
+      </div>
+    `;
+  }
 
   return `
     <div class="profile-hub-overlay">
@@ -4800,16 +7153,14 @@ function renderProfileHub(state) {
             </label>
           </div>
 
-          <div class="setting-item-row" style="padding-top: 12px; border-bottom: none;">
+          <div class="setting-item-row" id="system-delete-account-btn" style="padding-top: 12px; border-bottom: none; cursor: pointer;">
             <div class="settings-option-left">
               <div class="settings-option-icon-wrapper" style="background:#FEF2F2; color:#DC2626;">
                 ${trashIcon}
               </div>
-              <span class="settings-option-label-text" style="color:#DC2626; font-weight:700;">Delete Account</span>
+              <span class="settings-option-label-text" style="color:#DC2626; font-weight:700;">Delete My Account</span>
             </div>
-            <button class="btn-primary" id="system-delete-account-btn" style="width:auto; padding:6px 14px; font-size:0.75rem; background:#DC2626; box-shadow:none;">
-              Delete My Account
-            </button>
+            <div style="font-size:0.75rem; color:var(--text-muted);">➜</div>
           </div>
         </div>
       </div>
@@ -4912,11 +7263,11 @@ function bindProfileHubEvents(state) {
     });
   }
 
-  // 7. System Setting items alerts (mock clicks)
+  // 7. System Setting items transitions
   const privBtn = document.getElementById('system-privacy-btn');
   if (privBtn) {
     privBtn.addEventListener('click', () => {
-      alert('Omni Privacy Pipeline is fully active. All public @handles are isolated from private database queries.');
+      AppState.updateSettingValue('activeSubView', 'privacy');
     });
   }
   const notifBtn = document.getElementById('system-notifications-btn');
@@ -4928,7 +7279,25 @@ function bindProfileHubEvents(state) {
   const storeBtn = document.getElementById('system-storage-btn');
   if (storeBtn) {
     storeBtn.addEventListener('click', () => {
-      alert('Storage pipeline limit is set to 10GB. Media cache is cleared automatically every 7 days.');
+      AppState.updateSettingValue('activeSubView', 'storage');
+    });
+  }
+  const backupBtn = document.getElementById('system-chat-backup-btn');
+  if (backupBtn) {
+    backupBtn.addEventListener('click', () => {
+      AppState.updateSettingValue('activeSubView', 'backup');
+    });
+  }
+  const helpBtn = document.getElementById('system-help-btn');
+  if (helpBtn) {
+    helpBtn.addEventListener('click', () => {
+      AppState.updateSettingValue('activeSubView', 'help');
+    });
+  }
+  const linkedBtn = document.getElementById('system-linked-devices-btn');
+  if (linkedBtn) {
+    linkedBtn.addEventListener('click', () => {
+      alert('This feature will be available in a future update.');
     });
   }
 
@@ -4953,15 +7322,74 @@ function bindProfileHubEvents(state) {
     });
   }
 
-  // Mock handlers for new features
-  const mockActionBtns = ['system-chat-backup-btn', 'system-linked-devices-btn', 'system-help-btn'];
-  mockActionBtns.forEach(id => {
-    const btn = document.getElementById(id);
-    if (btn) {
-      btn.addEventListener('click', () => {
-        alert('This feature will be available in a future update.');
+  // 10. Privacy Option Rows
+  const privacyRows = document.querySelectorAll('.privacy-option-row');
+  privacyRows.forEach(row => {
+    row.addEventListener('click', (e) => {
+      const type = e.currentTarget.dataset.type;
+      const options = ['Everyone', 'Contacts Only', 'Nobody'];
+      const currentVal = state.settings[type] || options[0];
+      const nextIndex = (options.indexOf(currentVal) + 1) % options.length;
+      const nextVal = options[nextIndex];
+      
+      AppState.updateSettings({ [type]: nextVal });
+    });
+  });
+
+  // 10. Subview Back Button & Actions
+  const subviewBackBtn = document.getElementById('subview-back-btn');
+  if (subviewBackBtn) {
+    subviewBackBtn.addEventListener('click', () => {
+      AppState.updateSettingValue('activeSubView', null);
+    });
+  }
+  
+  const connectDriveBtn = document.getElementById('connect-drive-btn');
+  if (connectDriveBtn) {
+    connectDriveBtn.addEventListener('click', () => {
+      AppState.connectDrive();
+    });
+  }
+  
+  const startBackupBtn = document.getElementById('start-backup-btn');
+  if (startBackupBtn) {
+    startBackupBtn.addEventListener('click', () => {
+      startBackupBtn.innerText = 'Backing up...';
+      startBackupBtn.style.opacity = '0.7';
+      startBackupBtn.style.pointerEvents = 'none';
+      AppState.backupToDrive().then(() => {
+        startBackupBtn.innerText = 'Backup Complete ✅';
+        startBackupBtn.style.background = '#10B981';
       });
-    }
+    });
+  }
+
+  const restoreBackupBtn = document.getElementById('restore-backup-btn');
+  if (restoreBackupBtn) {
+    restoreBackupBtn.addEventListener('click', () => {
+      const fileId = restoreBackupBtn.getAttribute('data-id');
+      restoreBackupBtn.innerText = 'Restoring...';
+      restoreBackupBtn.style.pointerEvents = 'none';
+      AppState.restoreFromDrive(fileId).then(() => {
+        restoreBackupBtn.innerText = 'Restore Complete ✅';
+      });
+    });
+  }
+
+  // 11. Blocked Contacts Menu
+  const blockedContactsBtn = document.getElementById('blocked-contacts-row');
+  if (blockedContactsBtn) {
+    blockedContactsBtn.addEventListener('click', () => {
+      AppState.updateSettingValue('activeSubView', 'blocked');
+    });
+  }
+
+  const unblockBtns = document.querySelectorAll('.unblock-btn');
+  unblockBtns.forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      const id = e.currentTarget.dataset.id;
+      AppState.unblockContact(id);
+    });
   });
 }
 

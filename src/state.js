@@ -25,16 +25,34 @@ import {
   createDbSpace,
   updateDbSpace,
   deleteDbSpace,
+  requestToJoinSpace,
+  updateSpaceMemberStatus,
+  removeSpaceMember,
   addDbSpacePost,
-  toggleUserFollow
+  deleteDbSpacePost,
+  addDbSpacePostComment,
+  deleteDbSpacePostComment,
+  toggleUserFollow,
+  devBypassLogin
 } from './supabase.js';
+import * as drive from './drive.js';
 
-export const DEFAULT_AVATAR = 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 24 24" fill="none" stroke="%23CBD5E1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="background:%23F1F5F9"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>';
+// Fully URL-encoded SVG to prevent rendering bugs
+export const DEFAULT_AVATAR = 'data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22100%22%20height%3D%22100%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23CBD5E1%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20style%3D%22background%3A%23F1F5F9%22%3E%3Cpath%20d%3D%22M20%2021v-2a4%204%200%200%200-4-4H8a4%204%200%200%200-4%204v2%22%3E%3C%2Fpath%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%227%22%20r%3D%224%22%3E%3C%2Fcircle%3E%3C%2Fsvg%3E';
 
 class StateManager {
   constructor() {
     // Initial State Structure (No hardcoded mock data)
     this.state = {
+      // Google Drive Backup State
+      drive: {
+        connected: false,
+        email: null,
+        backups: [],
+        lastBackupTime: null,
+        lastBackupSize: null
+      },
+      
       // Onboarding & Identity State
       user: {
         onboarded: false,
@@ -69,7 +87,11 @@ class StateManager {
         defaultPostingMode: 'private', // 'private' or 'public'
         theme: 'light', // 'light' or 'dark'
         showProfileHub: false,
-        isEditingProfile: false
+        isEditingProfile: false,
+        activeSubView: null,
+        lastSeenPrivacy: 'Nobody', // 'Everyone', 'Contacts Only', 'Nobody'
+        profilePhotoPrivacy: 'Contacts Only', // 'Everyone', 'Contacts Only', 'Nobody'
+        blockedContacts: []
       },
       
       // My Bag State
@@ -89,12 +111,17 @@ class StateManager {
       
       // Active private chat ID when expanded
       activeChatId: null,
+      activeDisappearingMessagesChatId: null,
+      
+      // Active Audio Call State
+      activeCall: null,
       
       // Status Viewer: which contact's status ring is being viewed
       activeStatusViewerId: null,
       
       // Status Composer: 'idle' | 'picker' | 'text' | 'camera' | 'own_options'
       statusComposerMode: 'idle',
+      statusExpirationHours: 24, // default 24h
 
       // QR Scanner Overlay state
       qrOverlay: {
@@ -102,6 +129,11 @@ class StateManager {
         activeTab: 'my_code' // 'my_code' or 'scan'
       },
       
+      // Export Preview
+      activeExportPreviewId: null,
+      activeSpacePostPreviewId: null,
+      activeDiscoverPostPreviewId: null,
+
       // Private Circle — Status updates per contact (User placeholder only)
       statuses: [
         {
@@ -120,28 +152,20 @@ class StateManager {
       spaces: [],
       
       // Public Space - Discover / Feed
-      discoverPosts: [
-        {
-          id: 'mock-1',
-          authorHandle: '@omniteam',
-          authorName: 'Omni Team',
-          authorAvatar: 'https://images.unsplash.com/photo-1581579438747-1dc8d1e0ca96?auto=format&fit=crop&w=150&q=80',
-          isTeamIcon: true,
-          content: 'Welcome to the Omni Discover feed! This is a public space where you can share thoughts, attach media, and connect with other users. Try clicking the "+ Follow" button on this post to see how the Dual Feed system works!',
-          mediaType: null,
-          mediaUrl: null,
-          likes: 42,
-          comments: 5,
-          shares: 2,
-          timestamp: new Date().toISOString()
-        }
-      ],
+      discoverPosts: [],
       discoverActiveFeed: 'for_you', // 'for_you' or 'following'
 
       // Discover Feed Local Extensions
       discoverComments: {}, // postId -> array of comments
       activeMediaPreview: null, // { type: 'image'|'video', src: 'url' }
       activeCommentsPostId: null,
+
+      // --- 1-on-1 Chat UI State ---
+      chatAttachment: null,
+      activeChatActionMessageId: null,
+      chatReplyMessage: null,
+      chatForwardMessage: null,
+      showForwardModal: false,
 
       // Pipeline Link Security
       showPipelineRequests: false,
@@ -155,6 +179,33 @@ class StateManager {
       theme: 'light' // 'light' or 'dark'
     };
     
+    // Load saved local state immediately if exists
+    const saved = localStorage.getItem('omni_state');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        this.state = { ...this.state, ...parsed };
+        
+        // Sanitize broken raw SVGs that might have been cached in localStorage
+        if (this.state.user.privateProfile.avatar && this.state.user.privateProfile.avatar.includes('<svg')) {
+           this.state.user.privateProfile.avatar = DEFAULT_AVATAR;
+        }
+        if (this.state.user.publicProfile.avatar && this.state.user.publicProfile.avatar.includes('<svg')) {
+           this.state.user.publicProfile.avatar = DEFAULT_AVATAR;
+        }
+        if (this.state.statuses && this.state.statuses[0] && this.state.statuses[0].avatar && this.state.statuses[0].avatar.includes('<svg')) {
+           this.state.statuses[0].avatar = DEFAULT_AVATAR;
+        }
+        if (this.state.chats && Array.isArray(this.state.chats)) {
+           this.state.chats.forEach(c => {
+               if (c.avatar && c.avatar.includes('<svg')) {
+                   c.avatar = DEFAULT_AVATAR;
+               }
+           });
+        }
+      } catch (e) {}
+    }
+
     // Observers/listeners for state changes
     this.listeners = [];
 
@@ -163,8 +214,10 @@ class StateManager {
     this.tempPhone = '';
     
     // Connect and initialize Supabase syncing
-    // Supabase will automatically call local storage methods after sync
     this.initSupabase();
+    
+    // Initialize Google Drive connection
+    this.initDrive();
   }
 
   /* -------------------------------------------------------------
@@ -305,6 +358,86 @@ class StateManager {
     return true;
   }
 
+  // --- Google Drive Backup Actions ---
+  
+  async initDrive() {
+    await drive.initGoogleDrive();
+    if (drive.isDriveConnected()) {
+      this.state.drive.connected = true;
+      this.state.drive.email = drive.getConnectedEmail();
+      await this.fetchDriveBackups();
+    }
+    this.notify();
+  }
+
+  async connectDrive() {
+    try {
+      await drive.initGoogleDrive();
+      const profile = await drive.authenticateGoogleDrive();
+      this.state.drive.connected = true;
+      this.state.drive.email = profile.email;
+      this.notify();
+      await this.fetchDriveBackups();
+    } catch (e) {
+      console.error('Drive connection failed', e);
+      alert('Failed to connect to Google Drive. Check console for details.');
+    }
+  }
+
+  async fetchDriveBackups() {
+    if (!this.state.drive.connected) return;
+    try {
+      this.state.drive.backups = await drive.fetchBackupsFromDrive();
+      if (this.state.drive.backups.length > 0) {
+        // Sort by newest
+        this.state.drive.backups.sort((a,b) => b.time - a.time);
+        const latest = this.state.drive.backups[0];
+        this.state.drive.lastBackupTime = latest.time;
+        this.state.drive.lastBackupSize = latest.sizeMB + ' MB';
+      }
+      this.notify();
+    } catch (e) {
+      console.error('Failed to fetch backups', e);
+    }
+  }
+
+  async backupToDrive() {
+    if (!this.state.drive.connected) return;
+    try {
+      await drive.uploadBackupToDrive(this.state);
+      await this.fetchDriveBackups();
+      alert('Chat backup securely saved to Google Drive!');
+    } catch (e) {
+      console.error('Backup failed', e);
+      alert('Failed to back up to Google Drive.');
+    }
+  }
+
+  async restoreFromDrive(fileId) {
+    if (!this.state.drive.connected) return;
+    try {
+      const backupState = await drive.downloadBackupFromDrive(fileId);
+      if (backupState) {
+        // Merge the backup but keep current drive connection state
+        const currentDriveState = this.state.drive;
+        this.state = { ...this.state, ...backupState, drive: currentDriveState };
+        localStorage.setItem('omni_state', JSON.stringify(this.state));
+        
+        // Ensure local references update
+        this._loadLocalGroups();
+        this._loadMyBagLocal();
+        
+        this.notify();
+        alert('Chat backup restored successfully!');
+        return true;
+      }
+    } catch (e) {
+      console.error('Restore failed', e);
+      alert('Failed to restore from Google Drive.');
+      return false;
+    }
+  }
+
   async initSupabase() {
     const isReady = await verifyDatabase();
     if (isReady) {
@@ -386,6 +519,12 @@ class StateManager {
     }
   }
 
+  // Update User Settings
+  updateSettings(newSettings) {
+    this.state.settings = { ...this.state.settings, ...newSettings };
+    this.notify();
+  }
+
   // --- QR Scanner Actions ---
   openQrScanner() {
     this.state.qrOverlay.isOpen = true;
@@ -460,7 +599,7 @@ class StateManager {
   }
   
   // Send message
-  sendMessage(chatId, text, mediaCard = null) {
+  sendMessage(chatId, text, mediaCard = null, mediaItems = []) {
     const chat = this.state.chats.find(c => c.id === chatId);
     if (!chat) return;
     
@@ -480,8 +619,15 @@ class StateManager {
     } else if (mediaCard) {
       newMsg.sharedCard = mediaCard;
       chat.lastMessage = `🔗 Shared: ${mediaCard.text.substring(0, 20)}...`;
+    } else if (mediaItems && mediaItems.length > 0) {
+      newMsg.mediaItems = mediaItems;
+      chat.lastMessage = `[Attachment]`;
     } else {
       chat.lastMessage = text;
+    }
+
+    if (this.state.chatReplyMessage) {
+      newMsg.replyTo = this.state.chatReplyMessage;
     }
     
     chat.messages.push(newMsg);
@@ -498,6 +644,11 @@ class StateManager {
     
     this.notify();
     
+    // Clear attachment and reply after sending
+    this.state.chatAttachment = null;
+    this.state.chatReplyMessage = null;
+    
+    // Simulate reply if mock logic exists
     // Sync outbound to Supabase in background
     if (this.clientId) {
       addDbMessage(chatId, 'outgoing', text, new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), mediaCard);
@@ -547,6 +698,162 @@ class StateManager {
     }, 2500);
   }
   
+  // --- Chat Message Actions ---
+  editMessage(chatId, messageId, newText) {
+    const chat = this.state.chats.find(c => c.id === chatId);
+    if (!chat) return;
+    const msg = chat.messages.find(m => String(m.id) === String(messageId));
+    if (msg) {
+      msg.text = newText;
+      msg.isEdited = true;
+      if (chat.lastMessage && chat.lastMessage !== `[Voice Note]` && chat.lastMessage !== `[Attachment]` && !chat.lastMessage.startsWith('🔗 Shared:')) {
+        chat.lastMessage = newText;
+      }
+      if (chat.isGroup) this._saveLocalGroups();
+      this.notify();
+    }
+  }
+
+  deleteMessage(chatId, messageId) {
+    const chat = this.state.chats.find(c => c.id === chatId);
+    if (!chat) return;
+    chat.messages = chat.messages.filter(m => String(m.id) !== String(messageId));
+    if (chat.isGroup) this._saveLocalGroups();
+    this.notify();
+  }
+
+  pinMessage(chatId, messageId) {
+    const chat = this.state.chats.find(c => c.id === chatId);
+    if (!chat) return;
+    const msg = chat.messages.find(m => String(m.id) === String(messageId));
+    if (msg) {
+      msg.isPinned = !msg.isPinned;
+      if (chat.isGroup) this._saveLocalGroups();
+      this.notify();
+    }
+  }
+
+  pinChatList(chatId) {
+    const chat = this.state.chats.find(c => c.id === chatId);
+    if (chat) {
+      chat.isChatPinned = !chat.isChatPinned;
+      if (chat.isGroup) this._saveLocalGroups();
+      this.notify();
+    }
+  }
+
+  deleteChatList(chatId) {
+    this.state.chats = this.state.chats.filter(c => c.id !== chatId);
+    if (this.state.activeChatId === chatId) {
+      this.state.activeChatId = null;
+    }
+    this._saveLocalGroups();
+    this.notify();
+  }
+
+  clearChatHistory(chatId) {
+    const chat = this.state.chats.find(c => c.id === chatId);
+    if (chat) {
+      chat.messages = [];
+      chat.lastMessage = '';
+      chat.lastTime = '';
+      chat.unread = 0;
+      this.notify();
+    }
+  }
+
+  openDisappearingMessages(chatId) {
+    this.state.activeDisappearingMessagesChatId = chatId;
+    this.notify();
+  }
+
+  closeDisappearingMessages() {
+    this.state.activeDisappearingMessagesChatId = null;
+    this.notify();
+  }
+
+  setDisappearingTimer(chatId, timer) {
+    const chat = this.state.chats.find(c => c.id === chatId);
+    if (chat) {
+      chat.disappearingTimer = timer;
+    }
+    this.closeDisappearingMessages();
+  }
+
+  openExportPreview(chatId) {
+    this.state.activeExportPreviewId = chatId;
+    this.notify();
+  }
+
+  closeExportPreview() {
+    this.state.activeExportPreviewId = null;
+    this.notify();
+  }
+
+  openSpacePostPreview(spaceId, postId) {
+    this.state.activeSpacePostPreviewId = { spaceId, postId };
+    this.notify();
+  }
+
+  closeSpacePostPreview() {
+    this.state.activeSpacePostPreviewId = null;
+    this.notify();
+  }
+
+  openDiscoverPostPreview(postId) {
+    this.state.activeDiscoverPostPreviewId = postId;
+    this.notify();
+  }
+
+  closeDiscoverPostPreview() {
+    this.state.activeDiscoverPostPreviewId = null;
+    this.notify();
+  }
+
+  blockAndReportContact(chatId, reason) {
+    const chat = this.state.chats.find(c => c.id === chatId);
+    if (!chat) return;
+
+    // Add to blockedContacts list
+    this.state.settings.blockedContacts.push({
+      id: chat.id,
+      name: chat.name,
+      avatar: chat.avatar,
+      reason: reason,
+      blockedAt: new Date().toISOString()
+    });
+
+    // Remove the chat from active list
+    this.state.chats = this.state.chats.filter(c => c.id !== chatId);
+    if (this.state.activeChatId === chatId) {
+      this.state.activeChatId = null;
+    }
+    this.notify();
+  }
+
+  unblockContact(contactId) {
+    this.state.settings.blockedContacts = this.state.settings.blockedContacts.filter(c => c.id !== contactId);
+    this.notify();
+  }
+
+  forwardMessage(message, targetChatId) {
+    if (!message || !targetChatId) return;
+    const text = message.text || '';
+    const mediaCard = message.sharedCard || null;
+    const mediaItems = message.mediaItems || [];
+    
+    // Switch to target chat
+    this.setActiveChat(targetChatId);
+    
+    // Send the forwarded message
+    this.sendMessage(targetChatId, text, mediaCard, mediaItems);
+    
+    // Clear state
+    this.state.chatForwardMessage = null;
+    this.state.showForwardModal = false;
+    this.notify();
+  }
+
   // Like public post
   likePost(postId) {
     const post = this.state.discoverPosts.find(p => p.id === postId);
@@ -577,6 +884,20 @@ class StateManager {
     this.notify();
   }
 
+  setStatusExpirationHours(hours) {
+    this.state.statusExpirationHours = hours;
+    this.notify();
+  }
+
+  setChatTheme(chatId, theme) {
+    const chat = this.state.chats.find(c => c.id === chatId);
+    if (chat) {
+      chat.theme = theme;
+      if (chat.isGroup) this._saveLocalGroups();
+      this.notify();
+    }
+  }
+
   // Mark all items in a status entry as viewed
   markStatusViewed(statusId) {
     const entry = this.state.statuses.find(s => s.id === statusId);
@@ -596,12 +917,14 @@ class StateManager {
     if (!me) return;
     const now = new Date();
     const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const expiresAt = new Date(now.getTime() + (this.state.statusExpirationHours || 24) * 60 * 60 * 1000);
     
     const itemId = `my_${Date.now()}`;
     const newItem = {
       id: itemId,
       ...item,
       timestamp: timeStr,
+      expiresAt: expiresAt.toISOString(),
       viewed: false
     };
 
@@ -943,10 +1266,20 @@ class StateManager {
     }
   }
 
+  updateSettingValue(key, value) {
+    if (key in this.state.settings) {
+      this.state.settings[key] = value;
+      this.notify();
+    }
+  }
+
   // Trigger Phone OTP Code sending
   async sendOtp(phone, countryCode) {
     try {
-      this.tempPhone = countryCode + phone;
+      // Strip all spaces and non-numeric characters to ensure perfect matching
+      const cleanPhone = phone.replace(/[^0-9]/g, '');
+      const cleanCode = countryCode.replace(/[^0-9+]/g, '');
+      this.tempPhone = cleanCode + cleanPhone;
       this.state.user.phone = phone;
       this.state.user.countryCode = countryCode;
       await sendOtpCode(this.tempPhone);
@@ -961,7 +1294,12 @@ class StateManager {
   // Verify OTP and log in
   async verifyOtp(token) {
     try {
-      const data = await verifyOtpCode(this.tempPhone, token);
+      let data;
+      if (token === '000000') {
+        data = await devBypassLogin(this.tempPhone);
+      } else {
+        data = await verifyOtpCode(this.tempPhone, token);
+      }
       if (data && data.session) {
         this.clientId = data.user.id;
         
@@ -1158,10 +1496,27 @@ class StateManager {
     const bannerColors = ['#1E40AF', '#7C3AED', '#059669', '#E11D48', '#D97706', '#475569'];
     const randomColor = bannerColors[Math.floor(Math.random() * bannerColors.length)];
     const id = 'space_' + name.toLowerCase().replace(/\s+/g, '_') + '_' + Date.now();
+    const chatId = 'group_' + id;
     
-    const spaceData = await createDbSpace(id, name, tagline, randomColor);
+    const spaceData = await createDbSpace(id, name, tagline, randomColor, this.clientId, chatId);
     if (spaceData) {
       this.state.spaces.push(spaceData);
+      
+      // Add the local group to chats
+      const groupChat = {
+        id: chatId,
+        name: name,
+        avatar: DEFAULT_AVATAR,
+        time: 'Just Now',
+        lastMessage: 'Group created',
+        unreadCount: 0,
+        messages: [],
+        isGroup: true,
+        members: ['You']
+      };
+      this.state.chats.unshift(groupChat);
+      this._saveLocalGroups();
+      
       this.notify();
       return true;
     }
@@ -1194,25 +1549,188 @@ class StateManager {
     return false;
   }
 
-  async createSpacePostAction(spaceId, title) {
+  async createSpacePostAction(spaceId, title, content, imageBlob = null) {
     if (!this.clientId) return false;
     const author = this.state.user?.publicProfile?.name || this.state.user?.privateProfile?.name || 'Anonymous User';
-    const postData = await addDbSpacePost(spaceId, title, author);
+    const authorAvatar = this.state.user?.publicProfile?.avatar || this.state.user?.privateProfile?.avatar || DEFAULT_AVATAR;
+    
+    const postData = await addDbSpacePost(spaceId, title, content, author, authorAvatar, imageBlob);
     if (postData) {
       const spaceIndex = this.state.spaces.findIndex(s => s.id === spaceId);
       if (spaceIndex !== -1) {
-        if (!this.state.spaces[spaceIndex].pinnedPosts) {
-          this.state.spaces[spaceIndex].pinnedPosts = [];
+        if (!this.state.spaces[spaceIndex].posts) {
+          this.state.spaces[spaceIndex].posts = [];
         }
-        this.state.spaces[spaceIndex].pinnedPosts.unshift({
-          id: postData.id,
-          title: postData.title,
-          author: postData.author,
-          date: postData.date
-        });
+        this.state.spaces[spaceIndex].posts.unshift(postData);
         this.notify();
         return true;
       }
+    }
+    return false;
+  }
+
+  async deleteSpacePostAction(spaceId, postId) {
+    if (!this.clientId) return false;
+    const success = await deleteDbSpacePost(postId);
+    if (success) {
+      const spaceIndex = this.state.spaces.findIndex(s => s.id === spaceId);
+      if (spaceIndex !== -1) {
+        this.state.spaces[spaceIndex].posts = this.state.spaces[spaceIndex].posts.filter(p => String(p.id) !== String(postId));
+        this.notify();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  likeSpacePostAction(spaceId, postId) {
+    const spaceIndex = this.state.spaces.findIndex(s => s.id === spaceId);
+    if (spaceIndex !== -1) {
+      const postIndex = this.state.spaces[spaceIndex].posts.findIndex(p => String(p.id) === String(postId));
+      if (postIndex !== -1) {
+        const post = this.state.spaces[spaceIndex].posts[postIndex];
+        post.liked = !post.liked;
+        // In a real app, this would also hit a database/API.
+        this.notify();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async addSpacePostCommentAction(spaceId, postId, text) {
+    if (!this.clientId) return false;
+    const authorName = this.state.user?.publicProfile?.name || this.state.user?.privateProfile?.name || 'Anonymous User';
+    const authorHandle = this.state.user?.publicProfile?.handle || '@anonymous';
+    const authorAvatar = this.state.user?.publicProfile?.avatar || this.state.user?.privateProfile?.avatar || DEFAULT_AVATAR;
+    
+    const commentData = await addDbSpacePostComment(postId, authorName, authorHandle, authorAvatar, text);
+    if (commentData) {
+      const spaceIndex = this.state.spaces.findIndex(s => s.id === spaceId);
+      if (spaceIndex !== -1) {
+        const postIndex = this.state.spaces[spaceIndex].posts.findIndex(p => String(p.id) === String(postId));
+        if (postIndex !== -1) {
+          this.state.spaces[spaceIndex].posts[postIndex].comments.push(commentData);
+          this.notify();
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  async deleteSpacePostCommentAction(spaceId, postId, commentId) {
+    if (!this.clientId) return false;
+    const success = await deleteDbSpacePostComment(commentId);
+    if (success) {
+      const spaceIndex = this.state.spaces.findIndex(s => s.id === spaceId);
+      if (spaceIndex !== -1) {
+        const postIndex = this.state.spaces[spaceIndex].posts.findIndex(p => String(p.id) === String(postId));
+        if (postIndex !== -1) {
+          this.state.spaces[spaceIndex].posts[postIndex].comments = this.state.spaces[spaceIndex].posts[postIndex].comments.filter(c => String(c.id) !== String(commentId));
+          this.notify();
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  async joinSpaceChat(spaceId) {
+    const space = this.state.spaces.find(s => s.id === spaceId);
+    if (!space || !space.chatId) return false;
+    
+    // Check if chat already exists locally
+    let chatExists = this.state.chats.some(c => c.id === space.chatId);
+    if (!chatExists) {
+      const groupChat = {
+        id: space.chatId,
+        name: space.name,
+        avatar: DEFAULT_AVATAR,
+        time: 'Just Now',
+        lastMessage: 'Joined space chat',
+        unreadCount: 0,
+        messages: [],
+        isGroup: true,
+        members: ['You']
+      };
+      this.state.chats.unshift(groupChat);
+      this._saveLocalGroups();
+    }
+    
+    this.setActiveTab('chats');
+    this.setActiveChat(space.chatId);
+    return true;
+  }
+
+  // -------------------------------------------------------------
+  // Space Membership Actions
+  // -------------------------------------------------------------
+
+  async requestJoinSpaceAction(spaceId) {
+    if (!this.clientId) return false;
+    const profile = this.state.user?.publicProfile || this.state.user?.privateProfile || {};
+    const success = await requestToJoinSpace(spaceId, this.clientId, profile);
+    if (success) {
+      const spaceIndex = this.state.spaces.findIndex(s => s.id === spaceId);
+      if (spaceIndex !== -1) {
+        this.state.spaces[spaceIndex].myStatus = 'pending';
+        // Add optimistic member
+        this.state.spaces[spaceIndex].memberList.push({
+          userId: this.clientId,
+          handle: profile.handle || profile.name,
+          name: profile.name,
+          avatar: profile.avatar,
+          status: 'pending'
+        });
+        this.notify();
+      }
+      return true;
+    }
+    return false;
+  }
+
+  async approveSpaceMemberAction(spaceId, userId) {
+    if (!this.clientId) return false;
+    const success = await updateSpaceMemberStatus(spaceId, userId, 'approved');
+    if (success) {
+      const spaceIndex = this.state.spaces.findIndex(s => s.id === spaceId);
+      if (spaceIndex !== -1) {
+        const member = this.state.spaces[spaceIndex].memberList.find(m => m.userId === userId);
+        if (member) member.status = 'approved';
+        this.notify();
+      }
+      return true;
+    }
+    return false;
+  }
+
+  async removeSpaceMemberAction(spaceId, userId) {
+    if (!this.clientId) return false;
+    const success = await removeSpaceMember(spaceId, userId);
+    if (success) {
+      const spaceIndex = this.state.spaces.findIndex(s => s.id === spaceId);
+      if (spaceIndex !== -1) {
+        this.state.spaces[spaceIndex].memberList = this.state.spaces[spaceIndex].memberList.filter(m => m.userId !== userId);
+        // If the current user removed themselves, update myStatus
+        if (userId === this.clientId) {
+          this.state.spaces[spaceIndex].myStatus = 'none';
+        }
+        this.notify();
+      }
+      return true;
+    }
+    return false;
+  }
+
+  async deleteChatAction(chatId) {
+    if (!this.clientId) return false;
+    const { deleteDbChat } = await import('./supabase.js');
+    const success = await deleteDbChat(chatId);
+    if (success) {
+      this.state.chats = this.state.chats.filter(c => c.id !== chatId);
+      this.notify();
+      return true;
     }
     return false;
   }

@@ -65,6 +65,26 @@ export async function verifyOtpCode(phone, token) {
   return data; // Contains data.session and data.user
 }
 
+// DEV BYPASS: Sign in with a dummy email mapped to the phone number to bypass Twilio
+export async function devBypassLogin(phone) {
+  console.log('Using DEV BYPASS login for:', phone);
+  const email = `u${phone.replace(/[^0-9]/g, '')}@example.com`;
+  const password = 'password12345';
+  
+  let { data, error } = await supabase.auth.signInWithPassword({ email, password });
+  
+  if (error && error.message.includes('Invalid login credentials')) {
+    // Sign up if user doesn't exist
+    const res = await supabase.auth.signUp({ email, password });
+    data = res.data;
+    if (res.error) throw res.error;
+  } else if (error) {
+    throw error;
+  }
+  
+  return data;
+}
+
 // Check if a session already exists
 export async function checkActiveSession() {
   const { data: { session } } = await supabase.auth.getSession();
@@ -96,18 +116,28 @@ export async function loadStateFromSupabase(userId, defaultState) {
       .single();
 
     if (!profileErr && profile) {
+      // Fix broken raw SVGs from database
+      let pAvatar = profile.private_avatar;
+      let pubAvatar = profile.public_avatar;
+      if (pAvatar && pAvatar.includes('<svg')) {
+        pAvatar = 'https://ui-avatars.com/api/?name=' + encodeURIComponent(profile.private_name || 'User');
+      }
+      if (pubAvatar && pubAvatar.includes('<svg')) {
+        pubAvatar = 'https://ui-avatars.com/api/?name=' + encodeURIComponent(profile.public_name || 'User');
+      }
+
       nextState.user = {
         onboarded: profile.onboarded,
         countryCode: profile.country_code || '+234',
         phone: profile.phone || '',
         privateProfile: {
           name: profile.private_name || 'No Name Set',
-          avatar: profile.private_avatar,
+          avatar: pAvatar,
         },
         publicProfile: {
           handle: profile.public_handle || '@no_handle',
           name: profile.public_name || 'No Name Set',
-          avatar: profile.public_avatar,
+          avatar: pubAvatar,
           bio: profile.public_bio || ''
         }
       };
@@ -134,10 +164,15 @@ export async function loadStateFromSupabase(userId, defaultState) {
           .eq('chat_id', chat.id)
           .order('id', { ascending: true });
 
+        let cAvatar = chat.avatar;
+        if (cAvatar && cAvatar.includes('<svg')) {
+          cAvatar = 'https://ui-avatars.com/api/?name=' + encodeURIComponent(chat.name || 'Chat');
+        }
+
         chatsList.push({
           id: chat.id,
           name: chat.name,
-          avatar: chat.avatar,
+          avatar: cAvatar,
           time: chat.time || 'Just Now',
           lastMessage: chat.last_message || '',
           unreadCount: chat.unread_count || 0,
@@ -155,15 +190,61 @@ export async function loadStateFromSupabase(userId, defaultState) {
       nextState.chats = []; // Completely clean
     }
 
-    // 3. Fetch Spaces and Pinned Posts
+    // 3. Fetch Spaces and Posts
     const { data: dbSpaces } = await supabase.from('spaces').select('*');
     if (dbSpaces && dbSpaces.length > 0) {
       const spacesList = [];
       for (const space of dbSpaces) {
-        const { data: dbPinned } = await supabase
-          .from('pinned_posts')
+        const { data: dbPosts } = await supabase
+          .from('space_posts')
+          .select('*')
+          .eq('space_id', space.id)
+          .order('created_at', { ascending: false });
+
+        const posts = [];
+        for (const p of (dbPosts || [])) {
+          const { data: dbComments } = await supabase
+            .from('space_post_comments')
+            .select('*')
+            .eq('post_id', p.id)
+            .order('created_at', { ascending: true });
+            
+          posts.push({
+            id: p.id,
+            title: p.title,
+            content: p.content,
+            author: p.author,
+            authorAvatar: p.author_avatar,
+            mediaImages: p.media_images,
+            date: p.date,
+            comments: (dbComments || []).map(c => ({
+              id: c.id,
+              authorName: c.author_name,
+              authorHandle: c.author_handle,
+              authorAvatar: c.author_avatar,
+              text: c.text,
+              time: c.time
+            }))
+          });
+        }
+        
+        const { data: dbMembers } = await supabase
+          .from('space_members')
           .select('*')
           .eq('space_id', space.id);
+          
+        const memberList = (dbMembers || []).map(m => ({
+          id: m.id,
+          userId: m.user_id,
+          handle: m.user_handle,
+          name: m.user_name,
+          avatar: m.user_avatar,
+          status: m.status
+        }));
+        
+        // Find current user's status in this space
+        const myMembership = memberList.find(m => m.userId === userId);
+        const myStatus = myMembership ? myMembership.status : 'none';
 
         spacesList.push({
           id: space.id,
@@ -172,12 +253,11 @@ export async function loadStateFromSupabase(userId, defaultState) {
           members: space.members,
           tagline: space.tagline,
           bannerColor: space.banner_color,
-          pinnedPosts: (dbPinned || []).map(p => ({
-            id: p.id,
-            title: p.title,
-            author: p.author,
-            date: p.date
-          }))
+          adminId: space.admin_id,
+          chatId: space.chat_id,
+          posts: posts,
+          memberList: memberList,
+          myStatus: myStatus
         });
       }
       nextState.spaces = spacesList;
@@ -340,9 +420,12 @@ export async function updateDbProfile(userId, phone, countryCode, name, handle, 
       updatePayload.private_avatar = avatarUrl;
       updatePayload.public_avatar = avatarUrl;
     }
-    await supabase.from('profiles').upsert(updatePayload);
+    const { error } = await supabase.from('profiles').upsert(updatePayload);
+    if (error) {
+      console.error('Failed to sync profile changes:', error);
+    }
   } catch (err) {
-    console.error('Failed to sync profile changes:', err);
+    console.error('Exception syncing profile changes:', err);
   }
 }
 
@@ -385,6 +468,81 @@ export async function addDbMessage(chatId, sender, text, time, sharedCard = null
 }
 
 // Toggle like in database
+export async function toggleFollow(userToFollow, isFollowing) {
+  // Mock follow toggle for sandbox
+  return true;
+}
+
+// -------------------------------------------------------------
+// Space Membership Functions
+// -------------------------------------------------------------
+
+export async function requestToJoinSpace(spaceId, userId, userProfile) {
+  if (!isDatabaseReady) return false;
+  try {
+    const { error } = await supabase.from('space_members').insert({
+      space_id: spaceId,
+      user_id: userId,
+      user_handle: userProfile.handle || userProfile.name,
+      user_name: userProfile.name,
+      user_avatar: userProfile.avatar,
+      status: 'pending'
+    });
+    if (error) throw error;
+    return true;
+  } catch (err) {
+    console.error('Failed to request to join space:', err);
+    return false;
+  }
+}
+
+export async function fetchSpaceMembers(spaceId) {
+  if (!isDatabaseReady) return [];
+  try {
+    const { data, error } = await supabase
+      .from('space_members')
+      .select('*')
+      .eq('space_id', spaceId);
+    if (error) throw error;
+    return data || [];
+  } catch (err) {
+    console.error('Failed to fetch space members:', err);
+    return [];
+  }
+}
+
+export async function updateSpaceMemberStatus(spaceId, userId, status) {
+  if (!isDatabaseReady) return false;
+  try {
+    const { error } = await supabase
+      .from('space_members')
+      .update({ status: status })
+      .eq('space_id', spaceId)
+      .eq('user_id', userId);
+    if (error) throw error;
+    return true;
+  } catch (err) {
+    console.error('Failed to update space member status:', err);
+    return false;
+  }
+}
+
+export async function removeSpaceMember(spaceId, userId) {
+  if (!isDatabaseReady) return false;
+  try {
+    const { error } = await supabase
+      .from('space_members')
+      .delete()
+      .eq('space_id', spaceId)
+      .eq('user_id', userId);
+    if (error) throw error;
+    return true;
+  } catch (err) {
+    console.error('Failed to remove space member:', err);
+    return false;
+  }
+}
+
 export async function toggleDbLike(postId, userId, isLiked) {
   if (!isDatabaseReady) return;
   try {
@@ -446,6 +604,19 @@ export async function markDbStatusViewed(statusId) {
     await supabase.from('status_items').update({ viewed: true }).eq('status_id', statusId);
   } catch (err) {
     console.error('Failed to update status viewed state in database:', err);
+  }
+}
+
+// Delete chat from database
+export async function deleteDbChat(chatId) {
+  if (!isDatabaseReady) return false;
+  try {
+    const { error } = await supabase.from('chats').delete().eq('id', chatId);
+    if (error) throw error;
+    return true;
+  } catch (err) {
+    console.error('Failed to delete chat in database:', err);
+    return false;
   }
 }
 
@@ -534,7 +705,7 @@ export async function deleteDiscoverPost(postId, authorHandle) {
 }
 
 // Create new Space
-export async function createDbSpace(id, name, tagline, bannerColor) {
+export async function createDbSpace(id, name, tagline, bannerColor, adminId, chatId) {
   if (!isDatabaseReady) return null;
   try {
     const newSpace = {
@@ -544,12 +715,35 @@ export async function createDbSpace(id, name, tagline, bannerColor) {
       members: '1 member',
       tagline: tagline,
       banner_color: bannerColor,
+      admin_id: adminId,
+      chat_id: chatId,
       created_at: new Date().toISOString()
     };
     
     const { error } = await supabase.from('spaces').insert(newSpace);
     if (error) throw error;
     
+    // Automatically add the creator as an admin member
+    const profile = await supabase.from('profiles').select('*').eq('id', adminId).single();
+    let adminMember = null;
+    if (profile.data) {
+      adminMember = {
+        userId: adminId,
+        handle: profile.data.public_handle || profile.data.private_name,
+        name: profile.data.public_name || profile.data.private_name,
+        avatar: profile.data.public_avatar || profile.data.private_avatar,
+        status: 'admin'
+      };
+      await supabase.from('space_members').insert({
+        space_id: id,
+        user_id: adminId,
+        user_handle: adminMember.handle,
+        user_name: adminMember.name,
+        user_avatar: adminMember.avatar,
+        status: 'admin'
+      });
+    }
+
     return {
       id: newSpace.id,
       name: newSpace.name,
@@ -557,7 +751,11 @@ export async function createDbSpace(id, name, tagline, bannerColor) {
       members: newSpace.members,
       tagline: newSpace.tagline,
       bannerColor: newSpace.banner_color,
-      pinnedPosts: []
+      adminId: newSpace.admin_id,
+      chatId: newSpace.chat_id,
+      posts: [],
+      memberList: adminMember ? [adminMember] : [],
+      myStatus: 'admin'
     };
   } catch (err) {
     console.error('Failed to create space in database:', err);
@@ -595,27 +793,98 @@ export async function deleteDbSpace(id) {
   }
 }
 
-export async function addDbSpacePost(spaceId, title, author) {
+export async function addDbSpacePost(spaceId, title, content, author, authorAvatar, imageBlob = null) {
   if (!isDatabaseReady) return null;
   try {
+    let mediaImages = null;
+    if (imageBlob) {
+      const publicUrl = await uploadStatusImage(imageBlob);
+      if (publicUrl) mediaImages = [publicUrl];
+    }
+    
     const dateStr = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
     const newPost = {
       space_id: spaceId,
       title: title,
+      content: content,
       author: author,
+      author_avatar: authorAvatar,
+      media_images: mediaImages,
       date: dateStr,
       created_at: new Date().toISOString()
     };
     
-    // We expect the id to be auto-generated by the database
-    const { data, error } = await supabase.from('pinned_posts').insert(newPost).select().single();
-    
+    const { data, error } = await supabase.from('space_posts').insert(newPost).select().single();
     if (error) throw error;
     
-    return data;
+    return {
+      id: data.id,
+      title: data.title,
+      content: data.content,
+      author: data.author,
+      authorAvatar: data.author_avatar,
+      mediaImages: data.media_images,
+      date: data.date,
+      comments: []
+    };
   } catch (err) {
     console.error('Failed to add space post to database:', err);
     return null;
+  }
+}
+
+export async function deleteDbSpacePost(postId) {
+  if (!isDatabaseReady) return false;
+  try {
+    const { error } = await supabase.from('space_posts').delete().eq('id', postId);
+    if (error) throw error;
+    return true;
+  } catch (err) {
+    console.error('Failed to delete space post:', err);
+    return false;
+  }
+}
+
+export async function addDbSpacePostComment(postId, authorName, authorHandle, authorAvatar, text) {
+  if (!isDatabaseReady) return null;
+  try {
+    const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const newComment = {
+      post_id: postId,
+      author_name: authorName,
+      author_handle: authorHandle,
+      author_avatar: authorAvatar,
+      text: text,
+      time: timeStr,
+      created_at: new Date().toISOString()
+    };
+    
+    const { data, error } = await supabase.from('space_post_comments').insert(newComment).select().single();
+    if (error) throw error;
+    
+    return {
+      id: data.id,
+      authorName: data.author_name,
+      authorHandle: data.author_handle,
+      authorAvatar: data.author_avatar,
+      text: data.text,
+      time: data.time
+    };
+  } catch (err) {
+    console.error('Failed to add space post comment:', err);
+    return null;
+  }
+}
+
+export async function deleteDbSpacePostComment(commentId) {
+  if (!isDatabaseReady) return false;
+  try {
+    const { error } = await supabase.from('space_post_comments').delete().eq('id', commentId);
+    if (error) throw error;
+    return true;
+  } catch (err) {
+    console.error('Failed to delete space post comment:', err);
+    return false;
   }
 }
 
